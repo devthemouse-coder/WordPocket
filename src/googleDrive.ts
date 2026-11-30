@@ -36,12 +36,14 @@ export class GoogleDriveService {
   private async request(operation: DriveOperation, url: string, options: RequestInit = {}): Promise<Response> {
     let response: Response
     try {
-      response = await this.fetcher(url, {
+      const fetcher = this.fetcher
+      response = await fetcher(url, {
         ...options,
         headers: { ...options.headers, Authorization: `Bearer ${this.token}` }
       })
     } catch {
-      throw new DriveError(operation)
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+      throw new DriveError(operation, undefined, offline ? 'offline' : 'networkOrBlocked')
     }
     if (!response.ok) {
       let reason: string | undefined

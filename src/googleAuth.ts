@@ -12,7 +12,7 @@ interface TokenResponse {
 interface GoogleIdentity {
   accounts: {
     id: {
-      initialize(config: { client_id: string; nonce: string; auto_select: boolean; callback: (response: { credential: string }) => void }): void
+      initialize(config: { client_id: string; nonce: string; auto_select: boolean; use_fedcm_for_button: boolean; button_auto_select: boolean; callback: (response: { credential: string }) => void }): void
       renderButton(element: HTMLElement, options: { theme: string; size: string; type: string }): void
       prompt(): void
       disableAutoSelect(): void
@@ -91,7 +91,7 @@ export class GoogleAuthService {
   renderLogin(element: HTMLElement, onLogin: () => void, onError: () => void, autoSelect = false): void {
     const nonce = crypto.randomUUID()
     this.google.accounts.id.initialize({
-      client_id: this.clientId, nonce, auto_select: autoSelect,
+      client_id: this.clientId, nonce, auto_select: autoSelect, use_fedcm_for_button: true, button_auto_select: autoSelect,
       callback: response => {
         const generation = ++this.generation
         this.token = undefined

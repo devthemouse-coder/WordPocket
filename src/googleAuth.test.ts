@@ -59,7 +59,7 @@ describe('Drive account verification', () => {
       const verifyAccount = vi.fn().mockResolvedValue(undefined)
       const service = new GoogleAuthService('client', google, verify, verifyAccount)
       service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, signedIn, vi.fn(), true)
-      expect(initialize.mock.calls[0][0]).toMatchObject({ auto_select: true })
+      expect(initialize.mock.calls[0][0]).toMatchObject({ auto_select: true, use_fedcm_for_button: true, button_auto_select: true })
       service.promptAutoSignIn()
       expect(prompt).toHaveBeenCalledOnce()
       credentialCallback({ credential: 'signed-id' })

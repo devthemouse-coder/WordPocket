@@ -91,7 +91,15 @@ describe('Google Drive event transport', () => {
   it('reports network errors without exposing request details', async () => {
     const fetcher = vi.fn().mockRejectedValue(new Error(`network ${token}`))
     await expect(new GoogleDriveService(token, fetcher).listEvents())
-      .rejects.toMatchObject({ name: 'DriveError', operation: 'list', status: undefined })
+      .rejects.toMatchObject({ name: 'DriveError', operation: 'list', status: undefined, reason: 'networkOrBlocked' })
+  })
+
+  it('calls browser fetch without an illegal receiver', async () => {
+    const fetcher: typeof fetch = function (this: unknown) {
+      if (this !== undefined) throw new TypeError('Illegal invocation')
+      return Promise.resolve(json({ files: [] }))
+    }
+    await expect(new GoogleDriveService(token, fetcher).listEvents()).resolves.toEqual([])
   })
 
   it('only exposes allowlisted Drive error reasons, never API messages', async () => {
