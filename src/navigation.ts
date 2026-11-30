@@ -1,5 +1,5 @@
 import type { Difficulty, Language } from './types'
-export type Page = 'home' | 'settings' | 'study' | 'words' | 'detail' | 'notebook'
+export type Page = 'home' | 'settings' | 'account' | 'study' | 'words' | 'detail' | 'notebook'
 export type WordFilter = 'all' | 'favorite' | 'studied'
 export type Purpose = 'all' | 'exam' | 'conversation' | 'business'
 export interface Route { page: Page; id?: string; filter?: WordFilter; purpose?: Purpose; language?: Language; difficulty?: Difficulty; topic?: string }
@@ -8,7 +8,7 @@ export function parseRoute(hash: string): Route {
   const [path, query = ''] = hash.replace(/^#\/?/, '').split('?')
   const params = new URLSearchParams(query)
   if (!path || path === 'home') return { page: 'home' }
-  if (path === 'settings' || path === 'study') return { page: path }
+  if (path === 'settings' || path === 'account' || path === 'study') return { page: path }
   if (path === 'words') {
     const filter = params.get('filter')
     return { page: 'words', filter: filter === 'favorite' || filter === 'studied' ? filter : 'all' }

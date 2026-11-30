@@ -4,7 +4,7 @@ import { parseRoute, routeHash } from './navigation'
 describe('hash routes', () => {
   it('round trips screens, filters and detail links', () => {
     for (const route of [
-      { page: 'home' as const }, { page: 'study' as const },
+      { page: 'home' as const }, { page: 'study' as const }, { page: 'account' as const },
       { page: 'words' as const, filter: 'studied' as const },
       { page: 'notebook' as const, purpose: 'business' as const },
       { page: 'notebook' as const, purpose: 'exam' as const, language: 'ja' as const, difficulty: 'beginner' as const, topic: 'school' },

@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import AdSlot from './AdSlot.vue'
+import GoogleAccount from './GoogleAccount.vue'
+import { autoSignInEnabled, type GoogleAuthService } from './googleAuth'
+import { DriveError } from './googleDrive'
+import { exportBackup, parseBackup } from './backup'
 import { words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
-import { loadState, saveState } from './storage'
+import { hasRestorePoint, loadAccount, loadState, restoreState, saveAccount, saveState, undoRestore, type AccountData } from './storage'
+import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from './syncEvents'
+import { recordAccountState, syncAccount, SyncStageError } from './syncService'
 import { parseRoute, routeHash, type Page, type Purpose, type Route, type WordFilter } from './navigation'
 import { answer, createPlan, localDate, markFromNotebook, newState, planKey, streak } from './study'
 import type { Difficulty, Language, PersonalNotes, Settings, State, Word } from './types'
@@ -30,6 +36,26 @@ const speechError = ref(false)
 const notice = ref(false)
 const notesSaved = ref(false)
 const noteDraft = ref<PersonalNotes>({ meanings: '', synonyms: '', context: '', paraphrase: '' })
+const backupFile = ref<File>()
+const backupPreview = ref<State>()
+const checkingBackup = ref(false)
+const backupInputKey = ref(0)
+let backupSelection = 0
+const backupMessage = ref<TranslationKey>()
+const restorePoint = ref(false)
+const googleService = ref<GoogleAuthService>()
+const googleAccount = ref<InstanceType<typeof GoogleAccount>>()
+const googleSignedIn = ref(false)
+const connectingDrive = ref(false)
+const accountSubject = ref<string>()
+const accountData = ref<AccountData>()
+const accountMode = ref(false)
+const syncBusy = ref(false)
+const syncMessage = ref<TranslationKey>()
+const syncDetail = ref<{ label: string; status?: number; reason?: string }>()
+const eventFile = ref<File>()
+const accountVisited = ref(autoSignInEnabled())
+let syncTimer: number | undefined
 const date = ref(localDate())
 const t = (key: TranslationKey) => translate(state.value.settings.uiLanguage, key)
 const allWords = computed(() => [...seedWords, ...state.value.customWords])
@@ -52,12 +78,21 @@ const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 async function load() {
   loading.value = true
   try {
-    const stored = await loadState()
+    let stored: State | undefined
+    if (accountMode.value) {
+      if (!accountSubject.value) throw new Error('Account identity unavailable')
+      const account = await loadAccount(accountSubject.value)
+      const head = account?.events.find(event => event.id === account.head)
+      if (!account || !head) throw new Error('Account history unavailable')
+      accountData.value = account
+      stored = eventState(head)
+    } else stored = await loadState()
     if (stored) {
       if (stored.version !== 1 || !stored.settings || !stored.records || !stored.plans || !Array.isArray(stored.studyDates) || !Array.isArray(stored.customWords)) throw new Error('Unsupported or invalid saved data')
       state.value = stored
     }
     draft.value = { ...newState().settings, ...state.value.settings }
+    restorePoint.value = !accountMode.value && await hasRestorePoint()
     storageError.value = false
   } catch (error) { console.error('Loading study data failed:', error); storageError.value = true }
   finally { loading.value = false }
@@ -68,11 +103,120 @@ async function commit(change: (next: State) => void): Promise<boolean> {
   const next = clone(state.value)
   change(next)
   try {
-    await saveState(next)
+    if (accountMode.value) {
+      if (!accountSubject.value || !accountData.value) throw new Error('Account data unavailable')
+      accountData.value = await recordAccountState(accountSubject.value, accountData.value, next)
+    } else await saveState(next)
     state.value = next
+    if (accountMode.value) scheduleSync()
     return true
   } catch (error) { console.error('Saving study data failed:', error); storageError.value = true; return false }
   finally { busy.value = false }
+}
+function connected(service: GoogleAuthService) {
+  googleService.value = service
+  accountSubject.value = service.driveSession().subject
+  syncMessage.value = undefined
+}
+async function localMode() {
+  if (busy.value || syncBusy.value) return
+  busy.value = true
+  try {
+    clearTimeout(syncTimer)
+    state.value = await loadState() ?? newState()
+    draft.value = { ...newState().settings, ...state.value.settings }
+    accountMode.value = false
+    restorePoint.value = await hasRestorePoint()
+    syncMessage.value = undefined
+  } catch (error) { console.error('Loading local mode failed:', error); storageError.value = true; syncMessage.value = 'syncFailed' }
+  finally { busy.value = false }
+}
+async function disconnectGoogle() {
+  if (accountMode.value) await localMode()
+  googleService.value = undefined
+  googleSignedIn.value = false
+  accountSubject.value = undefined
+  accountData.value = undefined
+}
+function expiredGoogle() { googleService.value = undefined; syncMessage.value = 'googleExpired' }
+async function syncWithConnection(enterAccount: boolean) {
+  if (connectingDrive.value || syncBusy.value || busy.value) return
+  if (!googleService.value) {
+    connectingDrive.value = true
+    try {
+      if (!await googleAccount.value?.connect()) return
+    } finally { connectingDrive.value = false }
+  }
+  await synchronize(enterAccount)
+}
+function scheduleSync() {
+  if (syncTimer) clearTimeout(syncTimer)
+  syncTimer = window.setTimeout(() => { void synchronize(false) }, 2000)
+}
+async function synchronize(enterAccount: boolean) {
+  if (enterAccount ? accountMode.value : !accountMode.value) return
+  if (syncBusy.value || busy.value || !googleService.value) return
+  syncBusy.value = true
+  syncMessage.value = undefined
+  syncDetail.value = undefined
+  try {
+    const { subject, token } = googleService.value.driveSession()
+    if (subject !== accountSubject.value) throw new Error('Account changed')
+    const result = await syncAccount(subject, token, clone(state.value))
+    const latest = await loadAccount(subject)
+    if (latest?.revision !== result.account.revision) {
+      syncMessage.value = 'syncRetry'
+      return
+    }
+    accountData.value = latest
+    if (result.conflicts.length) {
+      syncMessage.value = 'syncConflict'
+      return
+    }
+    const head = result.account.events.find(event => event.id === result.account.head)
+    if (!head) throw new Error('Account history is incomplete')
+    if (enterAccount || accountMode.value) {
+      state.value = eventState(head)
+      draft.value = { ...newState().settings, ...state.value.settings }
+      accountMode.value = true
+      restorePoint.value = false
+    }
+    syncMessage.value = 'syncDone'
+  } catch (error) {
+    console.error('Synchronization failed:', error)
+    syncMessage.value = 'syncFailed'
+    if (error instanceof DriveError) syncDetail.value = { label: `drive.${error.operation}`, status: error.status, reason: error.reason }
+    else if (error instanceof SyncStageError) syncDetail.value = { label: `sync.${error.stage}`, reason: error.reason }
+  } finally { syncBusy.value = false }
+}
+function downloadEvents() {
+  if (!accountData.value) return
+  try {
+    const blob = new Blob([exportArchive(accountData.value.events)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `wordpocket-events-${localDate()}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) { console.error('Event export failed:', error); syncMessage.value = 'syncFailed' }
+}
+async function importEvents() {
+  if (!eventFile.value || !accountSubject.value || syncBusy.value || busy.value) return
+  if (eventFile.value.size > 20 * 1024 * 1024) { syncMessage.value = 'fileTooLarge'; return }
+  if (!window.confirm(t('eventImportConfirm'))) return
+  syncBusy.value = true
+  try {
+    const imported = parseArchive(await eventFile.value.text())
+    const cached = await loadAccount(accountSubject.value)
+    const events = unionEvents(cached?.events ?? [], imported)
+    const heads = findHeads(events)
+    const next: AccountData = { revision: crypto.randomUUID(), head: cached?.head ?? null, events }
+    await saveAccount(accountSubject.value, next, cached?.revision)
+    accountData.value = next
+    syncMessage.value = heads.length > 1 ? 'syncConflict' : 'eventImported'
+  } catch (error) { console.error('Event import failed:', error); syncMessage.value = 'eventInvalid' }
+  finally { syncBusy.value = false }
 }
 async function applyRoute() {
   const hash = location.hash
@@ -80,7 +224,10 @@ async function applyRoute() {
   date.value = localDate()
   notice.value = false
   speechError.value = false
-  if (route.page === 'settings') draft.value = { ...newState().settings, ...state.value.settings }
+  if (route.page === 'settings') {
+    draft.value = { ...newState().settings, ...state.value.settings }
+  }
+  if (route.page === 'account') accountVisited.value = true
   if (route.page === 'words') filter.value = route.filter ?? 'all'
   if (route.page === 'notebook') {
     purpose.value = route.purpose ?? 'all'
@@ -119,6 +266,71 @@ async function saveSettings() {
       !Number.isInteger(Number(draft.value.duration)) || Number(draft.value.duration) < 1 || Number(draft.value.duration) > 365) return
   const settings = { ...draft.value, dailyGoal: Number(draft.value.dailyGoal), duration: Number(draft.value.duration) }
   if (await commit(next => { next.settings = settings })) notice.value = true
+}
+async function chooseBackup(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const selection = ++backupSelection
+  backupFile.value = file
+  backupPreview.value = undefined
+  backupMessage.value = undefined
+  checkingBackup.value = false
+  if (!file) return
+  if (file.size > 20 * 1024 * 1024) { backupMessage.value = 'fileTooLarge'; return }
+  checkingBackup.value = true
+  try {
+    const parsed = parseBackup(await file.text())
+    if (selection === backupSelection) backupPreview.value = parsed
+  } catch (error) {
+    console.error('Invalid backup:', error)
+    if (selection === backupSelection) backupMessage.value = 'invalidBackup'
+  } finally { if (selection === backupSelection) checkingBackup.value = false }
+}
+function clearBackupSelection() {
+  backupSelection++
+  backupFile.value = undefined
+  backupPreview.value = undefined
+  backupMessage.value = undefined
+  checkingBackup.value = false
+  backupInputKey.value++
+}
+function downloadBackup() {
+  try {
+    const blob = new Blob([exportBackup(clone(state.value))], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `wordpocket-${localDate()}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    backupMessage.value = 'backupDownloaded'
+  } catch (error) { console.error('Backup export failed:', error); backupMessage.value = 'backupFailed' }
+}
+async function restoreBackup() {
+  if (!backupPreview.value || busy.value || syncBusy.value || connectingDrive.value || storageError.value || accountMode.value) return
+  const replacement = clone(backupPreview.value)
+  if (!window.confirm(t('restoreConfirm'))) return
+  busy.value = true
+  try {
+    await restoreState(replacement, clone(state.value))
+    state.value = replacement
+    draft.value = { ...newState().settings, ...replacement.settings }
+    restorePoint.value = true
+    clearBackupSelection()
+    backupMessage.value = 'restoreDone'
+  } catch (error) { console.error('Restore failed:', error); backupMessage.value = 'backupFailed' }
+  finally { busy.value = false }
+}
+async function undoBackupRestore() {
+  if (busy.value || syncBusy.value || connectingDrive.value || storageError.value || accountMode.value || !window.confirm(t('undoConfirm'))) return
+  busy.value = true
+  try {
+    state.value = await undoRestore()
+    draft.value = { ...newState().settings, ...state.value.settings }
+    restorePoint.value = false
+    backupMessage.value = 'undoDone'
+  } catch (error) { console.error('Restore recovery failed:', error); backupMessage.value = 'backupFailed' }
+  finally { busy.value = false }
 }
 async function startStudy() {
   revealed.value = false
@@ -186,19 +398,23 @@ onMounted(async () => {
   await applyRoute()
   window.addEventListener('popstate', applyRoute)
 })
-onUnmounted(() => window.removeEventListener('popstate', applyRoute))
+function online() { if (accountMode.value) scheduleSync() }
+const syncInterval = window.setInterval(() => { if (accountMode.value && navigator.onLine) void synchronize(false) }, 60000)
+onMounted(() => window.addEventListener('online', online))
+onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.removeEventListener('online', online); clearTimeout(syncTimer); clearInterval(syncInterval) })
 </script>
 
 <template>
   <div class="app" :data-theme="state.settings.theme" :data-font="state.settings.font" :data-size="state.settings.fontSize">
     <header class="topbar">
       <div class="top-inner">
-        <button class="brand" @click="go('home')" aria-label="WordPocket home"><span class="brand-icon">W</span><span>WordPocket<small>{{ t('tagline') }}</small></span></button>
+        <button class="brand" @click="go('home')" aria-label="WordPocket home"><span class="brand-icon">W</span><span>WordPocket<small>{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</small></span></button>
         <nav :aria-label="t('home')">
           <button :class="{ active: page === 'home' }" @click="go('home')">{{ t('home') }}</button>
           <button :class="{ active: page === 'words' || page === 'detail' }" @click="go('words')">{{ t('words') }}</button>
           <button :class="{ active: page === 'notebook' }" @click="go('notebook')">{{ t('notebook') }}</button>
           <button :class="{ active: page === 'settings' }" @click="go('settings')">{{ t('settings') }}</button>
+          <button :class="{ active: page === 'account' }" :aria-current="page === 'account' ? 'page' : undefined" @click="go('account')">{{ t('accountNav') }}</button>
         </nav>
       </div>
     </header>
@@ -221,7 +437,7 @@ onUnmounted(() => window.removeEventListener('popstate', applyRoute))
           </div>
           <p class="privacy">✳ {{ t('privacy') }}</p>
         </section>
-        <section v-else-if="page === 'settings'" class="narrow">
+        <section v-show="page === 'settings'" class="narrow">
           <span class="eyebrow">MAKE IT YOURS</span><h1>{{ t('setup') }}</h1><p class="muted">{{ t('setupDesc') }}</p>
           <form class="card form" @submit.prevent="saveSettings">
             <label>{{ t('uiLanguage') }}<select v-model="draft.uiLanguage"><option value="ko">한국어</option><option value="en">English</option><option value="ja">日本語</option></select></label>
@@ -238,7 +454,55 @@ onUnmounted(() => window.removeEventListener('popstate', applyRoute))
             <button class="primary wide" type="submit">{{ t('save') }}</button><p v-if="notice" role="status" class="success">{{ t('saved') }}</p>
           </form>
         </section>
-        <section v-else-if="page === 'study'" class="narrow">
+        <section v-show="page === 'account'" class="narrow account-page">
+          <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
+          <p class="alert" role="note">{{ t('syncExperimental') }}</p>
+          <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :locked="busy || syncBusy || connectingDrive" @signed-in="googleSignedIn = true" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" />
+          <div class="card backup-panel">
+            <h2>{{ t('dataMode') }}</h2>
+            <p role="status" class="mode-status">{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</p>
+            <p class="hint">{{ t('modeExplanation') }}</p>
+            <div class="mode-actions">
+              <button class="secondary" :aria-pressed="!accountMode" :disabled="busy || syncBusy || connectingDrive || !accountMode" @click="localMode">{{ t('useLocalMode') }}</button>
+              <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || connectingDrive || !googleSignedIn || accountMode" @click="syncWithConnection(true)">{{ t('useAccountMode') }}</button>
+            </div>
+            <button class="secondary" :disabled="syncBusy || connectingDrive || !googleSignedIn || !accountMode" @click="syncWithConnection(false)">{{ t('syncNow') }}</button>
+            <p v-if="syncMessage" role="status">{{ t(syncMessage) }}</p>
+            <p v-if="syncDetail" class="hint">{{ t('syncErrorDetails') }}: {{ syncDetail.label }}<template v-if="syncDetail.status"> · HTTP {{ syncDetail.status }}</template><template v-if="syncDetail.reason"> · {{ syncDetail.reason }}</template></p>
+          </div>
+          <div class="card backup-center">
+            <div class="backup-heading"><div><span class="eyebrow">BACKUP &amp; RESTORE</span><h2>{{ t('backup') }}</h2><p class="hint">{{ t('backupIntro') }}</p></div><span class="backup-symbol" aria-hidden="true">↓</span></div>
+            <p class="backup-warning">{{ t('backupPrivacy') }}</p>
+            <div class="backup-step">
+              <div class="backup-step-heading"><span class="step-number">1</span><div><h3>{{ t('backupSaveTitle') }}</h3><p class="hint">{{ accountMode ? t('backupAccountDesc') : t('backupLocalDesc') }}</p></div></div>
+              <button class="primary backup-action" :disabled="busy" @click="downloadBackup">{{ t('downloadBackup') }}</button>
+            </div>
+            <div class="backup-step">
+              <div class="backup-step-heading"><span class="step-number">2</span><div><h3>{{ t('backupRestoreTitle') }}</h3><p class="hint">{{ t('backupRestoreDesc') }}</p></div></div>
+              <p v-if="accountMode" class="backup-warning">{{ t('localRestoreOnly') }}</p>
+              <label class="file-picker" :class="{ disabled: accountMode || busy || syncBusy || connectingDrive }">
+                <span>{{ t('chooseBackup') }}</span>
+                <input :key="backupInputKey" type="file" accept=".json,application/json" :disabled="accountMode || busy || syncBusy || connectingDrive" @change="chooseBackup">
+              </label>
+              <div v-if="backupFile" class="selected-file">
+                <div><strong>{{ backupFile.name }}</strong><p v-if="checkingBackup" class="hint">{{ t('checkingBackup') }}</p>
+                  <p v-else-if="backupPreview" class="hint">{{ t('backupReady') }} · {{ t('backupRecords') }} {{ Object.keys(backupPreview.records).length }} · {{ t('backupDays') }} {{ backupPreview.studyDates.length }}</p></div>
+                <button class="text-button" :aria-label="t('clearBackup')" @click="clearBackupSelection">{{ t('clearBackup') }}</button>
+              </div>
+              <button class="secondary backup-action" :disabled="busy || syncBusy || connectingDrive || checkingBackup || !backupPreview || accountMode" @click="restoreBackup">{{ t('restoreBackup') }}</button>
+              <button v-if="restorePoint && !accountMode" class="text-button recovery-action" :disabled="busy || syncBusy || connectingDrive" @click="undoBackupRestore">{{ t('undoRestore') }}</button>
+            </div>
+            <p v-if="backupMessage" role="status" class="backup-feedback">{{ t(backupMessage) }}</p>
+          </div>
+          <details class="card event-tools">
+            <summary>{{ t('eventTools') }}</summary>
+            <p class="hint">{{ t('eventPrivacy') }}</p>
+            <button class="secondary" :disabled="syncBusy || !accountData" @click="downloadEvents">{{ t('exportEvents') }}</button>
+            <label>{{ t('selectEvents') }}<input type="file" accept=".json,application/json" @change="eventFile = ($event.target as HTMLInputElement).files?.[0]"></label>
+            <button class="secondary" :disabled="syncBusy || busy || !accountSubject || !eventFile" @click="importEvents">{{ t('importEvents') }}</button>
+          </details>
+        </section>
+        <section v-if="page === 'study'" class="narrow">
           <button class="back" @click="goBack('home')">← {{ t('back') }}</button>
           <div class="section-heading"><div><span class="eyebrow">STUDY TIME</span><h1>{{ t('today') }}</h1></div><span class="pill">{{ plan?.completed.length }} / {{ plan?.assigned.length }}</span></div>
           <div v-if="current" class="flashcard card">

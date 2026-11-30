@@ -1,0 +1,79 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose'
+import { autoSignInEnabled, GoogleAuthService, setAutoSignIn, verifyCredential, verifyDriveAccount } from './googleAuth'
+
+describe('Google identity verification', () => {
+  it('requires a valid signature, client ID, nonce and expiration', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256')
+    const publicJwk = { ...await exportJWK(publicKey), kid: 'test-key', alg: 'RS256' }
+    const key = createLocalJWKSet({ keys: [publicJwk] })
+    const sign = (expires: string) => new SignJWT({ nonce: 'one-use' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+      .setIssuer('https://accounts.google.com').setAudience('client-id').setSubject('account-a')
+      .setExpirationTime(expires).sign(privateKey)
+    const token = await sign('5m')
+    await expect(verifyCredential(token, 'client-id', 'one-use', key)).resolves.toBe('account-a')
+    await expect(verifyCredential(token, 'different-client', 'one-use', key)).rejects.toThrow()
+    await expect(verifyCredential(token, 'client-id', 'wrong-nonce', key)).rejects.toThrow()
+    await expect(verifyCredential(await sign('0s'), 'client-id', 'one-use', key)).rejects.toThrow()
+  })
+})
+
+describe('Drive account verification', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('accepts only the signed-in account', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sub: 'account-a' }) }))
+    await expect(verifyDriveAccount('temporary-token', 'account-a')).resolves.toBeUndefined()
+    await expect(verifyDriveAccount('temporary-token', 'account-b')).rejects.toThrow('do not match')
+  })
+
+  describe('returning Google sessions', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('stores only an opt-in flag and clears it on sign-out preference', () => {
+      const values = new Map<string, string>()
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key)
+      })
+      expect(autoSignInEnabled()).toBe(false)
+      setAutoSignIn(true)
+      expect(autoSignInEnabled()).toBe(true)
+      expect([...values.values()]).toEqual(['1'])
+      setAutoSignIn(false)
+      expect(autoSignInEnabled()).toBe(false)
+    })
+
+    it('uses supported auto-select and avoids repeated consent while checking the account', async () => {
+      let credentialCallback: (value: { credential: string }) => void = () => {}
+      let tokenCallback: (value: { access_token: string; expires_in: number; scope: string }) => void = () => {}
+      const initialize = vi.fn((config: { callback: typeof credentialCallback }) => { credentialCallback = config.callback })
+      const tokenClient = vi.fn((config: { callback: typeof tokenCallback }) => {
+        tokenCallback = config.callback
+        return { requestAccessToken: () => tokenCallback({ access_token: 'token', expires_in: 60, scope: 'openid https://www.googleapis.com/auth/drive.appdata' }) }
+      })
+      const prompt = vi.fn(), signedIn = vi.fn()
+      const google = { accounts: { id: { initialize, renderButton: vi.fn(), disableAutoSelect: vi.fn(), prompt }, oauth2: { initTokenClient: tokenClient } } }
+      const verify = vi.fn().mockResolvedValue('subject')
+      const verifyAccount = vi.fn().mockResolvedValue(undefined)
+      const service = new GoogleAuthService('client', google, verify, verifyAccount)
+      service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, signedIn, vi.fn(), true)
+      expect(initialize.mock.calls[0][0]).toMatchObject({ auto_select: true })
+      service.promptAutoSignIn()
+      expect(prompt).toHaveBeenCalledOnce()
+      credentialCallback({ credential: 'signed-id' })
+      await vi.waitFor(() => expect(signedIn).toHaveBeenCalledOnce())
+      await service.connectDrive()
+      expect(tokenClient.mock.calls[0][0]).toMatchObject({ prompt: '', login_hint: 'subject' })
+      expect(verifyAccount).toHaveBeenCalledWith('token', 'subject')
+      expect(service.hasDriveAccess()).toBe(true)
+      service.disconnect()
+      expect(service.hasDriveAccess()).toBe(false)
+    })
+  })
+  it('rejects expired or revoked access', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 401 }))
+    await expect(verifyDriveAccount('temporary-token', 'account-a')).rejects.toThrow()
+  })
+})
