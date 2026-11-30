@@ -68,8 +68,12 @@ describe('Drive account verification', () => {
       expect(tokenClient.mock.calls[0][0]).toMatchObject({ prompt: '', login_hint: 'subject' })
       expect(verifyAccount).toHaveBeenCalledWith('token', 'subject')
       expect(service.hasDriveAccess()).toBe(true)
+      service.dispose()
+      expect(service.hasDriveAccess()).toBe(false)
+      expect(google.accounts.id.disableAutoSelect).not.toHaveBeenCalled()
       service.disconnect()
       expect(service.hasDriveAccess()).toBe(false)
+      expect(google.accounts.id.disableAutoSelect).toHaveBeenCalledOnce()
     })
   })
   it('rejects expired or revoked access', async () => {

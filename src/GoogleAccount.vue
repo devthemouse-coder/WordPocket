@@ -5,7 +5,7 @@ import { translate, type TranslationKey } from './i18n'
 import type { UiLanguage } from './types'
 
 const props = defineProps<{ language: UiLanguage; locked?: boolean }>()
-const emit = defineEmits<{ signedIn: []; connected: [service: GoogleAuthService]; disconnected: []; expired: [] }>()
+const emit = defineEmits<{ signedIn: [service: GoogleAuthService]; connected: [service: GoogleAuthService]; disconnected: []; expired: [] }>()
 const t = (key: TranslationKey) => translate(props.language, key)
 const element = ref<HTMLElement>()
 const service = ref<GoogleAuthService>()
@@ -38,7 +38,7 @@ async function prepare() {
       restoring.value = false
       status.value = 'signedIn'
       setAutoSignIn(true)
-      emit('signedIn')
+      emit('signedIn', next)
       error.value = undefined
       if (navigator.userActivation?.isActive) void connect()
     }, () => { if (mounted) { clearTimeout(restoreTimer); restoring.value = false; error.value = 'googleIdentityError' } }, automatic)
@@ -80,7 +80,7 @@ function disconnect() {
 }
 defineExpose({ connect })
 onMounted(() => { if (navigator.onLine) void prepare() })
-onUnmounted(() => { mounted = false; clearInterval(timer); clearTimeout(restoreTimer); service.value?.disconnect() })
+onUnmounted(() => { mounted = false; clearInterval(timer); clearTimeout(restoreTimer); service.value?.dispose() })
 </script>
 
 <template>

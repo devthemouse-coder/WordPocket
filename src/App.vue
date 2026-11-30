@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import AdSlot from './AdSlot.vue'
 import GoogleAccount from './GoogleAccount.vue'
+import { loadCachedAccount, readModePreference, writeModePreference, type ModePreference } from './accountMode'
 import { autoSignInEnabled, type GoogleAuthService } from './googleAuth'
 import { DriveError } from './googleDrive'
 import { exportBackup, parseBackup } from './backup'
@@ -50,6 +51,10 @@ const connectingDrive = ref(false)
 const accountSubject = ref<string>()
 const accountData = ref<AccountData>()
 const accountMode = ref(false)
+const preferenceError = ref(false)
+const preferredMode = ref<ModePreference>('account')
+try { preferredMode.value = readModePreference() ?? 'account' }
+catch (error) { console.error('Loading data mode preference failed:', error); preferredMode.value = 'local'; preferenceError.value = true }
 const syncBusy = ref(false)
 const syncMessage = ref<TranslationKey>()
 const syncDetail = ref<{ label: string; status?: number; reason?: string }>()
@@ -113,14 +118,46 @@ async function commit(change: (next: State) => void): Promise<boolean> {
   } catch (error) { console.error('Saving study data failed:', error); storageError.value = true; return false }
   finally { busy.value = false }
 }
+function saveModePreference(mode: ModePreference) {
+  preferredMode.value = mode
+  try { writeModePreference(mode); preferenceError.value = false }
+  catch (error) { console.error('Saving data mode preference failed:', error); preferenceError.value = true }
+}
+async function signedIn(service: GoogleAuthService) {
+  googleSignedIn.value = true
+  const subject = service.verifiedSubject()
+  accountSubject.value = subject
+  if (preferredMode.value === 'local' || busy.value || syncBusy.value) return
+  busy.value = true
+  let restored = false
+  try {
+    const cached = await loadCachedAccount(subject)
+    if (cached && googleSignedIn.value && accountSubject.value === subject && preferredMode.value === 'account') {
+      accountData.value = cached.account
+      state.value = cached.state
+      draft.value = { ...newState().settings, ...cached.state.settings }
+      accountMode.value = true
+      restorePoint.value = false
+      syncMessage.value = 'syncPending'
+      restored = true
+    }
+  } catch (error) {
+    console.error('Loading account history failed:', error)
+    syncMessage.value = 'syncFailed'
+  } finally { busy.value = false }
+  if (restored) await applyRoute()
+  if (googleService.value && preferredMode.value === 'account') await synchronize(!accountMode.value)
+}
 function connected(service: GoogleAuthService) {
   googleService.value = service
   accountSubject.value = service.driveSession().subject
   syncMessage.value = undefined
+  if (preferredMode.value === 'account' && !busy.value) void synchronize(!accountMode.value)
 }
-async function localMode() {
+async function localMode(remember = true) {
   if (busy.value || syncBusy.value) return
   busy.value = true
+  let switched = false
   try {
     clearTimeout(syncTimer)
     state.value = await loadState() ?? newState()
@@ -128,11 +165,14 @@ async function localMode() {
     accountMode.value = false
     restorePoint.value = await hasRestorePoint()
     syncMessage.value = undefined
+    if (remember) saveModePreference('local')
+    switched = true
   } catch (error) { console.error('Loading local mode failed:', error); storageError.value = true; syncMessage.value = 'syncFailed' }
   finally { busy.value = false }
+  if (switched) await applyRoute()
 }
 async function disconnectGoogle() {
-  if (accountMode.value) await localMode()
+  if (accountMode.value) await localMode(false)
   googleService.value = undefined
   googleSignedIn.value = false
   accountSubject.value = undefined
@@ -159,6 +199,7 @@ async function synchronize(enterAccount: boolean) {
   syncBusy.value = true
   syncMessage.value = undefined
   syncDetail.value = undefined
+  let changedMode = false
   try {
     const { subject, token } = googleService.value.driveSession()
     if (subject !== accountSubject.value) throw new Error('Account changed')
@@ -180,6 +221,8 @@ async function synchronize(enterAccount: boolean) {
       draft.value = { ...newState().settings, ...state.value.settings }
       accountMode.value = true
       restorePoint.value = false
+      if (enterAccount) saveModePreference('account')
+      changedMode = enterAccount
     }
     syncMessage.value = 'syncDone'
   } catch (error) {
@@ -188,6 +231,7 @@ async function synchronize(enterAccount: boolean) {
     if (error instanceof DriveError) syncDetail.value = { label: `drive.${error.operation}`, status: error.status, reason: error.reason }
     else if (error instanceof SyncStageError) syncDetail.value = { label: `sync.${error.stage}`, reason: error.reason }
   } finally { syncBusy.value = false }
+  if (changedMode) await applyRoute()
 }
 function downloadEvents() {
   if (!accountData.value) return
@@ -419,6 +463,8 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
       </div>
     </header>
     <main>
+      <p v-if="preferenceError" class="alert" role="alert">{{ t('modePreferenceError') }}</p>
+      <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('syncPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <div v-if="loading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
         {{ t('storageError') }} <button class="text-button" @click="load">{{ t('retry') }}</button>
@@ -457,13 +503,13 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
         <section v-show="page === 'account'" class="narrow account-page">
           <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
           <p class="alert" role="note">{{ t('syncExperimental') }}</p>
-          <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :locked="busy || syncBusy || connectingDrive" @signed-in="googleSignedIn = true" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" />
+          <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :locked="busy || syncBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" />
           <div class="card backup-panel">
             <h2>{{ t('dataMode') }}</h2>
             <p role="status" class="mode-status">{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</p>
             <p class="hint">{{ t('modeExplanation') }}</p>
             <div class="mode-actions">
-              <button class="secondary" :aria-pressed="!accountMode" :disabled="busy || syncBusy || connectingDrive || !accountMode" @click="localMode">{{ t('useLocalMode') }}</button>
+              <button class="secondary" :aria-pressed="!accountMode" :disabled="busy || syncBusy || connectingDrive || (!accountMode && (!googleSignedIn || preferredMode === 'local'))" @click="localMode()">{{ t('useLocalMode') }}</button>
               <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || connectingDrive || !googleSignedIn || accountMode" @click="syncWithConnection(true)">{{ t('useAccountMode') }}</button>
             </div>
             <button class="secondary" :disabled="syncBusy || connectingDrive || !googleSignedIn || !accountMode" @click="syncWithConnection(false)">{{ t('syncNow') }}</button>

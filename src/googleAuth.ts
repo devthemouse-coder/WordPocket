@@ -131,15 +131,22 @@ export class GoogleAuthService {
     })
   }
   hasDriveAccess(): boolean { return !!this.token && Date.now() < this.expiresAt }
+  verifiedSubject(): string {
+    if (!this.subject) throw new Error('Sign in first')
+    return this.subject
+  }
   driveSession(): { subject: string; token: string } {
     if (!this.subject || !this.token || !this.hasDriveAccess()) throw new Error('Drive access expired')
     return { subject: this.subject, token: this.token }
   }
-  disconnect(): void {
+  dispose(): void {
     this.generation++
     this.subject = undefined
     this.token = undefined
     this.expiresAt = 0
+  }
+  disconnect(): void {
+    this.dispose()
     this.google.accounts.id.disableAutoSelect()
   }
 }
