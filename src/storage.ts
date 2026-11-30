@@ -91,6 +91,53 @@ export interface AccountData {
   events: SyncEvent[]
 }
 
+export interface LocalAccountProfile {
+  subject: string
+  name?: string
+  email?: string
+  method: 'google'
+}
+
+export async function loadLocalAccountProfile(): Promise<LocalAccountProfile | undefined> {
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readonly')
+      const request = tx.objectStore('app').get('accountProfile')
+      request.onsuccess = () => {
+        const value: unknown = request.result
+        if (value === undefined) { resolve(undefined); return }
+        if (!value || typeof value !== 'object' || !('subject' in value) ||
+            typeof value.subject !== 'string' || value.subject.length === 0 || value.subject.length > 255 ||
+            !('method' in value) || value.method !== 'google' ||
+            ('name' in value && value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 200)) ||
+            ('email' in value && value.email !== undefined && (typeof value.email !== 'string' || value.email.length > 320))) {
+          reject(new Error('Invalid saved account profile'))
+          return
+        }
+        resolve(value as LocalAccountProfile)
+      }
+      request.onerror = () => reject(request.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally { db.close() }
+}
+
+export async function saveLocalAccountProfile(profile?: LocalAccountProfile): Promise<void> {
+  const db = await openDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('app', 'readwrite')
+      const store = tx.objectStore('app')
+      if (profile) store.put(profile, 'accountProfile')
+      else store.delete('accountProfile')
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally { db.close() }
+}
+
 function accountKey(subject: string): string {
   if (!subject || subject.length > 255) throw new Error('Invalid account identifier')
   return `account:${subject}`

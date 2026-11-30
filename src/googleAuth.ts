@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose'
+import type { LocalAccountProfile } from './storage'
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata'
 const jwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'))
@@ -45,12 +46,14 @@ export function setAutoSignIn(enabled: boolean): void {
   } catch (error) { console.warn('Automatic sign-in preference could not be saved:', error) }
 }
 
-export async function verifyCredential(credential: string, clientId: string, nonce: string, key: JWTVerifyGetKey = jwks): Promise<string> {
+export async function verifyCredential(credential: string, clientId: string, nonce: string, key: JWTVerifyGetKey = jwks): Promise<LocalAccountProfile> {
   const { payload } = await jwtVerify(credential, key, {
     audience: clientId, issuer: ['https://accounts.google.com', 'accounts.google.com'], algorithms: ['RS256']
   })
   if (!payload.sub || !payload.exp || payload.nonce !== nonce) throw new Error('Invalid Google identity')
-  return payload.sub
+  const name = typeof payload.name === 'string' && payload.name.length <= 200 ? payload.name : undefined
+  const email = payload.email_verified === true && typeof payload.email === 'string' && payload.email.length <= 320 ? payload.email : undefined
+  return { subject: payload.sub, name, email, method: 'google' }
 }
 export async function verifyDriveAccount(token: string, subject: string): Promise<void> {
   const response = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
@@ -77,10 +80,11 @@ export async function loadGoogleIdentity(): Promise<GoogleIdentity> {
   })
 }
 export class GoogleAuthService {
-  private subject?: string
+  private profile?: LocalAccountProfile
   private token?: string
   private expiresAt = 0
   private generation = 0
+  private disposed = false
   constructor(
     private readonly clientId: string,
     private readonly google: GoogleIdentity,
@@ -93,12 +97,13 @@ export class GoogleAuthService {
     this.google.accounts.id.initialize({
       client_id: this.clientId, nonce, auto_select: autoSelect, use_fedcm_for_button: true, button_auto_select: autoSelect,
       callback: response => {
+        if (this.disposed) return
         const generation = ++this.generation
         this.token = undefined
-        this.subject = undefined
-        void this.credentialVerifier(response.credential, this.clientId, nonce).then(subject => {
+        this.profile = undefined
+        void this.credentialVerifier(response.credential, this.clientId, nonce).then(profile => {
           if (generation !== this.generation) return
-          this.subject = subject
+          this.profile = profile
           onLogin()
         }).catch(() => { if (generation === this.generation) onError() })
       }
@@ -108,7 +113,7 @@ export class GoogleAuthService {
   }
   promptAutoSignIn(): void { this.google.accounts.id.prompt() }
   connectDrive(): Promise<void> {
-    const subject = this.subject
+    const subject = this.profile?.subject
     const generation = this.generation
     if (!subject) return Promise.reject(new Error('Sign in first'))
     return new Promise((resolve, reject) => {
@@ -132,16 +137,25 @@ export class GoogleAuthService {
   }
   hasDriveAccess(): boolean { return !!this.token && Date.now() < this.expiresAt }
   verifiedSubject(): string {
-    if (!this.subject) throw new Error('Sign in first')
-    return this.subject
+    return this.verifiedProfile().subject
+  }
+  verifiedProfile(): LocalAccountProfile {
+    if (!this.profile) throw new Error('Sign in first')
+    return { ...this.profile }
+  }
+  disconnectDrive(): void {
+    this.generation++
+    this.token = undefined
+    this.expiresAt = 0
   }
   driveSession(): { subject: string; token: string } {
-    if (!this.subject || !this.token || !this.hasDriveAccess()) throw new Error('Drive access expired')
-    return { subject: this.subject, token: this.token }
+    if (!this.profile || !this.token || !this.hasDriveAccess()) throw new Error('Drive access expired')
+    return { subject: this.profile.subject, token: this.token }
   }
   dispose(): void {
     this.generation++
-    this.subject = undefined
+    this.disposed = true
+    this.profile = undefined
     this.token = undefined
     this.expiresAt = 0
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import AdSlot from './AdSlot.vue'
 import GoogleAccount from './GoogleAccount.vue'
 import { loadCachedAccount, readModePreference, writeModePreference, type ModePreference } from './accountMode'
@@ -8,7 +8,7 @@ import { DriveError } from './googleDrive'
 import { exportBackup, parseBackup } from './backup'
 import { words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
-import { hasRestorePoint, loadAccount, loadState, restoreState, saveAccount, saveState, undoRestore, type AccountData } from './storage'
+import { hasRestorePoint, loadAccount, loadLocalAccountProfile, loadState, restoreState, saveAccount, saveLocalAccountProfile, saveState, undoRestore, type AccountData, type LocalAccountProfile } from './storage'
 import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from './syncEvents'
 import { recordAccountState, syncAccount, SyncStageError } from './syncService'
 import { parseRoute, routeHash, type Page, type Purpose, type Route, type WordFilter } from './navigation'
@@ -47,6 +47,8 @@ const restorePoint = ref(false)
 const googleService = ref<GoogleAuthService>()
 const googleAccount = ref<InstanceType<typeof GoogleAccount>>()
 const googleSignedIn = ref(false)
+const localProfile = ref<LocalAccountProfile>()
+const profileError = ref(false)
 const connectingDrive = ref(false)
 const accountSubject = ref<string>()
 const accountData = ref<AccountData>()
@@ -60,6 +62,12 @@ const syncMessage = ref<TranslationKey>()
 const syncDetail = ref<{ label: string; status?: number; reason?: string }>()
 const eventFile = ref<File>()
 const accountVisited = ref(autoSignInEnabled())
+let profileChannel: BroadcastChannel | undefined
+try { if (typeof BroadcastChannel !== 'undefined') profileChannel = new BroadcastChannel('wordpocket-profile') }
+catch (error) { console.warn('BroadcastChannel unavailable:', error) }
+const profileChangeKey = 'wordpocket-profile-change'
+let profileUpdatePending = false
+let reconcilingProfile = false
 let syncTimer: number | undefined
 const date = ref(localDate())
 const t = (key: TranslationKey) => translate(state.value.settings.uiLanguage, key)
@@ -123,14 +131,38 @@ function saveModePreference(mode: ModePreference) {
   try { writeModePreference(mode); preferenceError.value = false }
   catch (error) { console.error('Saving data mode preference failed:', error); preferenceError.value = true }
 }
+function announceProfileChange() {
+  if (profileChannel) profileChannel.postMessage('changed')
+  else {
+    try { localStorage.setItem(profileChangeKey, crypto.randomUUID()) }
+    catch (error) { console.error('Notifying other tabs failed:', error); profileError.value = true }
+  }
+}
 async function signedIn(service: GoogleAuthService) {
   googleSignedIn.value = true
-  const subject = service.verifiedSubject()
-  accountSubject.value = subject
-  if (preferredMode.value === 'local' || busy.value || syncBusy.value) return
+  const profile = service.verifiedProfile()
+  const subject = profile.subject
+  if (busy.value || syncBusy.value) {
+    await new Promise<void>(resolve => {
+      const stop = watch([busy, syncBusy], () => {
+        if (!busy.value && !syncBusy.value) { stop(); resolve() }
+      })
+    })
+    try { if (service.verifiedSubject() !== subject) return }
+    catch { return }
+  }
+  if (accountMode.value && accountSubject.value !== subject) {
+    await localMode(false)
+    if (accountMode.value) { googleSignedIn.value = false; return }
+  }
   busy.value = true
   let restored = false
   try {
+    accountSubject.value = subject
+    localProfile.value = profile
+    try { await saveLocalAccountProfile(profile); profileError.value = false; announceProfileChange() }
+    catch (error) { console.error('Saving account profile failed:', error); profileError.value = true }
+    if (preferredMode.value === 'local') return
     const cached = await loadCachedAccount(subject)
     if (cached && googleSignedIn.value && accountSubject.value === subject && preferredMode.value === 'account') {
       accountData.value = cached.account
@@ -150,7 +182,7 @@ async function signedIn(service: GoogleAuthService) {
 }
 function connected(service: GoogleAuthService) {
   googleService.value = service
-  accountSubject.value = service.driveSession().subject
+  if (accountSubject.value !== service.driveSession().subject) return
   syncMessage.value = undefined
   if (preferredMode.value === 'account' && !busy.value) void synchronize(!accountMode.value)
 }
@@ -172,15 +204,32 @@ async function localMode(remember = true) {
   if (switched) await applyRoute()
 }
 async function disconnectGoogle() {
-  if (accountMode.value) await localMode(false)
+  if (accountMode.value) {
+    await localMode(false)
+    if (accountMode.value) { googleService.value = undefined; googleSignedIn.value = false; profileError.value = true; return }
+  }
   googleService.value = undefined
   googleSignedIn.value = false
   accountSubject.value = undefined
   accountData.value = undefined
+  busy.value = true
+  try {
+    await saveLocalAccountProfile()
+    localProfile.value = undefined
+    profileError.value = false
+    announceProfileChange()
+  } catch (error) { console.error('Removing account profile failed:', error); profileError.value = true }
+  finally { busy.value = false }
 }
-function expiredGoogle() { googleService.value = undefined; syncMessage.value = 'googleExpired' }
+function expiredGoogle() { googleService.value = undefined; syncMessage.value = 'googleExpired'; syncDetail.value = undefined }
+function driveDisconnected() { googleService.value = undefined; syncMessage.value = 'syncPending'; syncDetail.value = undefined }
 async function syncWithConnection(enterAccount: boolean) {
   if (connectingDrive.value || syncBusy.value || busy.value) return
+  if (!googleSignedIn.value) {
+    googleAccount.value?.requireSignIn()
+    syncMessage.value = 'googleVerificationRequired'
+    return
+  }
   if (!googleService.value) {
     connectingDrive.value = true
     try {
@@ -188,6 +237,32 @@ async function syncWithConnection(enterAccount: boolean) {
     } finally { connectingDrive.value = false }
   }
   await synchronize(enterAccount)
+}
+async function useAccountMode() {
+  if (!googleSignedIn.value && localProfile.value) {
+    if (busy.value || syncBusy.value) return
+    busy.value = true
+    try {
+      const cached = await loadCachedAccount(localProfile.value.subject)
+      if (cached) {
+        accountData.value = cached.account
+        accountSubject.value = localProfile.value.subject
+        state.value = cached.state
+        draft.value = { ...newState().settings, ...cached.state.settings }
+        accountMode.value = true
+        restorePoint.value = false
+        saveModePreference('account')
+        syncMessage.value = 'syncPending'
+      } else {
+        googleAccount.value?.requireSignIn()
+        syncMessage.value = 'googleVerificationRequired'
+      }
+    } catch (error) { console.error('Loading account history failed:', error); syncMessage.value = 'syncFailed' }
+    finally { busy.value = false }
+    if (accountMode.value) await applyRoute()
+    return
+  }
+  await syncWithConnection(true)
 }
 function scheduleSync() {
   if (syncTimer) clearTimeout(syncTimer)
@@ -227,6 +302,7 @@ async function synchronize(enterAccount: boolean) {
     syncMessage.value = 'syncDone'
   } catch (error) {
     console.error('Synchronization failed:', error)
+    if (error instanceof DriveError && (error.status === 401 || error.reason === 'insufficientPermissions')) googleAccount.value?.invalidateDrive()
     syncMessage.value = 'syncFailed'
     if (error instanceof DriveError) syncDetail.value = { label: `drive.${error.operation}`, status: error.status, reason: error.reason }
     else if (error instanceof SyncStageError) syncDetail.value = { label: `sync.${error.stage}`, reason: error.reason }
@@ -436,16 +512,70 @@ async function studyNotebook() {
       difficulty: notebookDifficulty.value, topic: notebookTopic.value }
   })) await startStudy()
 }
+async function restoreProfile(profile: LocalAccountProfile) {
+  localProfile.value = profile
+  accountSubject.value = profile.subject
+  accountVisited.value = true
+  if (preferredMode.value !== 'account') return
+  let cached
+  try { cached = await loadCachedAccount(profile.subject) }
+  catch (error) { console.error('Restoring account history failed:', error); syncMessage.value = 'syncFailed'; return }
+  if (!cached) return
+  accountData.value = cached.account
+  state.value = cached.state
+  draft.value = { ...newState().settings, ...cached.state.settings }
+  accountMode.value = true
+  restorePoint.value = false
+  syncMessage.value = 'syncPending'
+}
+async function reconcileProfile() {
+  if (!profileUpdatePending || reconcilingProfile || busy.value || syncBusy.value || connectingDrive.value || loading.value) return
+  reconcilingProfile = true
+  profileUpdatePending = false
+  try {
+    const stored = await loadLocalAccountProfile()
+    if (stored?.subject === localProfile.value?.subject) { localProfile.value = stored; return }
+    if (accountMode.value) {
+      await localMode(false)
+      if (accountMode.value) { profileError.value = true; return }
+    }
+    googleAccount.value?.reset()
+    googleSignedIn.value = false
+    googleService.value = undefined
+    accountData.value = undefined
+    accountSubject.value = undefined
+    localProfile.value = undefined
+    if (stored) await restoreProfile(stored)
+    await applyRoute()
+  } catch (error) { console.error('Updating account profile failed:', error); profileError.value = true }
+  finally {
+    reconcilingProfile = false
+    if (profileUpdatePending) void reconcileProfile()
+  }
+}
+if (profileChannel) profileChannel.onmessage = () => { profileUpdatePending = true; void reconcileProfile() }
+function profileStorageChanged(event: StorageEvent) {
+  if (!profileChannel && event.key === profileChangeKey) { profileUpdatePending = true; void reconcileProfile() }
+}
+watch([busy, syncBusy, connectingDrive, loading], () => { if (profileUpdatePending) void reconcileProfile() })
 onMounted(async () => {
   await load()
+  if (!storageError.value) {
+    loading.value = true
+    try {
+      const profile = await loadLocalAccountProfile()
+      if (profile) await restoreProfile(profile)
+    } catch (error) { console.error('Restoring account profile failed:', error); profileError.value = true }
+    finally { loading.value = false }
+  }
   if (!location.hash) history.replaceState({ wordpocketPrevious: false }, '', '#/home')
   await applyRoute()
   window.addEventListener('popstate', applyRoute)
 })
 function online() { if (accountMode.value) scheduleSync() }
 const syncInterval = window.setInterval(() => { if (accountMode.value && navigator.onLine) void synchronize(false) }, 60000)
-onMounted(() => window.addEventListener('online', online))
-onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.removeEventListener('online', online); clearTimeout(syncTimer); clearInterval(syncInterval) })
+onMounted(() => { window.addEventListener('online', online); window.addEventListener('storage', profileStorageChanged) })
+onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.removeEventListener('online', online); window.removeEventListener('storage', profileStorageChanged); clearTimeout(syncTimer); clearInterval(syncInterval); profileChannel?.close() })
 </script>
 
 <template>
@@ -464,6 +594,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
     </header>
     <main>
       <p v-if="preferenceError" class="alert" role="alert">{{ t('modePreferenceError') }}</p>
+      <p v-if="profileError" class="alert" role="alert">{{ t('profileStorageError') }}</p>
       <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('syncPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <div v-if="loading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
@@ -503,16 +634,16 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
         <section v-show="page === 'account'" class="narrow account-page">
           <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
           <p class="alert" role="note">{{ t('syncExperimental') }}</p>
-          <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :locked="busy || syncBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" />
+          <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :profile="localProfile" :locked="busy || syncBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" @drive-disconnected="driveDisconnected" />
           <div class="card backup-panel">
             <h2>{{ t('dataMode') }}</h2>
             <p role="status" class="mode-status">{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</p>
             <p class="hint">{{ t('modeExplanation') }}</p>
             <div class="mode-actions">
-              <button class="secondary" :aria-pressed="!accountMode" :disabled="busy || syncBusy || connectingDrive || (!accountMode && (!googleSignedIn || preferredMode === 'local'))" @click="localMode()">{{ t('useLocalMode') }}</button>
-              <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || connectingDrive || !googleSignedIn || accountMode" @click="syncWithConnection(true)">{{ t('useAccountMode') }}</button>
+              <button class="secondary" :aria-pressed="!accountMode" :disabled="busy || syncBusy || connectingDrive || (!accountMode && ((!googleSignedIn && !localProfile) || preferredMode === 'local'))" @click="localMode()">{{ t('useLocalMode') }}</button>
+              <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || connectingDrive || (!googleSignedIn && !localProfile) || accountMode" @click="useAccountMode">{{ t('useAccountMode') }}</button>
             </div>
-            <button class="secondary" :disabled="syncBusy || connectingDrive || !googleSignedIn || !accountMode" @click="syncWithConnection(false)">{{ t('syncNow') }}</button>
+            <button class="secondary" :disabled="syncBusy || connectingDrive || (!googleSignedIn && !localProfile) || !accountMode" @click="syncWithConnection(false)">{{ t('syncNow') }}</button>
             <p v-if="syncMessage" role="status">{{ t(syncMessage) }}</p>
             <p v-if="syncDetail" class="hint">{{ t('syncErrorDetails') }}: {{ syncDetail.label }}<template v-if="syncDetail.status"> · HTTP {{ syncDetail.status }}</template><template v-if="syncDetail.reason"> · {{ syncDetail.reason }}</template></p>
           </div>
