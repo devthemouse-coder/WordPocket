@@ -1,0 +1,10 @@
+{
+  "name": "WordPocket",
+  "short_name": "WordPocket",
+  "description": "나만의 작은 단어 수첩",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f7f5ef",
+  "theme_color": "#567968",
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

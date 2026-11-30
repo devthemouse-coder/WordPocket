@@ -1,0 +1,21 @@
+{
+  "source": "AI-generated learning notes; not dictionary-verified",
+  "reviewStatus": "unverified",
+  "entries": {
+    "book": { "additionalMeanings": ["예약하다 (동사)"], "synonyms": ["reserve (예약하다)"] },
+    "question": { "additionalMeanings": ["의문을 제기하다 (동사)"], "synonyms": ["ask (묻다)", "inquiry (질문)"] },
+    "practice": { "additionalMeanings": ["연습, 실천 (명사)"], "synonyms": ["rehearse (연습하다)"] },
+    "choose": { "additionalMeanings": ["선택하다"], "synonyms": ["select (선택하다)"] },
+    "remember": { "additionalMeanings": ["기억해 두다"], "synonyms": ["recall (떠올리다)"] },
+    "affect": { "additionalMeanings": ["감정에 영향을 주다"], "synonyms": ["influence (영향을 미치다)"] },
+    "approach": { "additionalMeanings": ["접근법 (명사)"], "synonyms": ["method (방법)", "come near (가까이 가다)"] },
+    "benefit": { "additionalMeanings": ["도움을 주다 (동사)"], "synonyms": ["advantage (이점)"] },
+    "consider": { "additionalMeanings": ["~라고 여기다"], "synonyms": ["think about (고려하다)", "regard (여기다)"] },
+    "decline": { "additionalMeanings": ["거절하다 (동사)", "감소 (명사)"], "synonyms": ["decrease (감소하다)", "refuse (거절하다)"] },
+    "develop": { "additionalMeanings": ["발달하다", "개발하다"], "synonyms": ["grow (발달하다)", "create (개발하다)"] },
+    "evidence": { "additionalMeanings": ["근거"], "synonyms": ["proof (증거)"] },
+    "factor": { "additionalMeanings": ["요소"], "synonyms": ["element (요소)"] },
+    "report": { "additionalMeanings": ["보고하다 (동사)"], "synonyms": ["inform (알리다)"] },
+    "schedule": { "additionalMeanings": ["일정을 잡다 (동사)"], "synonyms": ["timetable (시간표)"] }
+  }
+}
