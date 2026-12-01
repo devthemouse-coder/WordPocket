@@ -42,6 +42,10 @@ const eventSchema = z.object({
 })
 export type OperationEvent = z.infer<typeof eventSchema>
 
+export function parseOperationEvent(value: unknown): OperationEvent {
+  return eventSchema.parse(value)
+}
+
 function canonical(value: unknown): string {
   const normalize = (item: unknown): unknown => {
     if (Array.isArray(item)) return item.map(normalize)

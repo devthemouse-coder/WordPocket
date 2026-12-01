@@ -423,6 +423,35 @@ export async function startFirebaseLocal(uid: string, subject: string, migration
   } finally { db.close() }
 }
 
+export async function adoptFirebaseRemote(uid: string, subject: string, candidate: FirebaseMigrationBackup): Promise<FirebaseLocalData> {
+  const migration = validateMigration(candidate)
+  if (migration.uid !== uid || migration.googleSubject !== subject || migration.heads.length > 1) throw new Error('Remote baseline identity or history mismatch')
+  const key = firebaseLocalKey(uid)
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readwrite')
+      const store = tx.objectStore('app')
+      let data: FirebaseLocalData
+      let failure: unknown
+      const existing = store.get(key)
+      existing.onsuccess = () => {
+        try {
+          if (existing.result !== undefined) throw new Error('Firebase local history already exists')
+          data = {
+            revision: crypto.randomUUID(), baselineId: migration.id, baseline: migration.backup,
+            state: parseBackup(migration.backup), events: [], applied: []
+          }
+          store.add(data, key)
+        } catch (reason) { failure = reason; tx.abort() }
+      }
+      tx.oncomplete = () => resolve(data)
+      tx.onerror = () => reject(failure ?? tx.error)
+      tx.onabort = () => reject(failure ?? tx.error)
+    })
+  } finally { db.close() }
+}
+
 export async function recordFirebaseState(uid: string, expectedRevision: string, next: State): Promise<FirebaseLocalData> {
   const key = firebaseLocalKey(uid)
   const db = await openDb()
@@ -458,6 +487,45 @@ export async function recordFirebaseState(uid: string, expectedRevision: string,
               store.put(result, key)
             } catch (reason) { failure = reason; tx.abort() }
           }
+        } catch (reason) { failure = reason; tx.abort() }
+      }
+      tx.oncomplete = () => resolve(result)
+      tx.onerror = () => reject(failure ?? tx.error)
+      tx.onabort = () => reject(failure ?? tx.error)
+    })
+  } finally { db.close() }
+}
+
+export async function applyFirebaseRemote(
+  uid: string, expectedRevision: string, remote: OperationEvent[]
+): Promise<{ data: FirebaseLocalData; conflicts: string[] }> {
+  const key = firebaseLocalKey(uid)
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readwrite')
+      const store = tx.objectStore('app')
+      let result: { data: FirebaseLocalData; conflicts: string[] }
+      let failure: unknown
+      const request = store.get(key)
+      request.onsuccess = () => {
+        try {
+          if (!request.result) throw new Error('Firebase local history unavailable')
+          const current = validateFirebaseLocal(request.result as FirebaseLocalData)
+          if (current.revision !== expectedRevision) throw new Error('Firebase local data changed in another tab')
+          const events = unionOperations(current.events, remote)
+          const replayed = replayOperations(current.baselineId, parseBackup(current.baseline), events)
+          let data: FirebaseLocalData
+          if (replayed.state) {
+            const parentIds = new Set(events.flatMap(event => event.parents))
+            data = {
+              ...current, revision: crypto.randomUUID(), events, state: replayed.state,
+              applied: events.filter(event => !parentIds.has(event.id)).map(event => event.id)
+            }
+          } else data = { ...current, revision: crypto.randomUUID(), events }
+          validateFirebaseLocal(data)
+          store.put(data, key)
+          result = { data, conflicts: replayed.conflicts }
         } catch (reason) { failure = reason; tx.abort() }
       }
       tx.oncomplete = () => resolve(result)

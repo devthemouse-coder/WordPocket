@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { loadFirebaseLocal, loadState, prepareFirebaseMigration, recordFirebaseState, saveState, startFirebaseLocal } from './storage'
+import { adoptFirebaseRemote, applyFirebaseRemote, loadFirebaseLocal, loadState, prepareFirebaseMigration, recordFirebaseState, saveState, startFirebaseLocal } from './storage'
 import { newState } from './study'
 
 describe('Firebase local event queue', () => {
@@ -30,5 +30,36 @@ describe('Firebase local event queue', () => {
     await expect(startFirebaseLocal('changed-source', 'changed-subject', migration.id)).rejects.toThrow(/source changed/)
     expect(await loadFirebaseLocal('changed-source')).toBeUndefined()
     expect(await loadState()).toEqual(changed)
+  })
+
+  it('retains both branches without applying conflicting remote edits', async () => {
+    const state = newState()
+    await saveState(state)
+    const migration = await prepareFirebaseMigration('conflict-uid', 'conflict-subject', 'local', state)
+    const initial = await startFirebaseLocal('conflict-uid', 'conflict-subject', migration.id)
+    const localState = structuredClone(state)
+    localState.settings.language = 'ja'
+    const local = await recordFirebaseState('conflict-uid', initial.revision, localState)
+    const remote = { ...local.events[0], id: crypto.randomUUID(), deviceId: crypto.randomUUID(), operations: [{ type: 'setting' as const, field: 'language' as const, value: 'ko' }] }
+    const result = await applyFirebaseRemote('conflict-uid', local.revision, [remote])
+    expect(result.conflicts).toHaveLength(2)
+    expect(result.data.events).toHaveLength(2)
+    expect(result.data.state).toEqual(localState)
+    expect((await loadFirebaseLocal('conflict-uid'))!.events).toHaveLength(2)
+  })
+
+  it('adopts a verified remote baseline without replacing local study data', async () => {
+    const state = newState()
+    state.settings.language = 'ja'
+    await saveState(state)
+    const remote = await prepareFirebaseMigration('remote-uid', 'remote-subject', 'local', state)
+    const local = newState()
+    local.settings.language = 'ko'
+    await saveState(local)
+    await expect(adoptFirebaseRemote('remote-uid', 'wrong-subject', remote)).rejects.toThrow(/identity/)
+    const adopted = await adoptFirebaseRemote('remote-uid', 'remote-subject', remote)
+    expect(adopted.state).toEqual(state)
+    expect(await loadState()).toEqual(local)
+    await expect(adoptFirebaseRemote('remote-uid', 'remote-subject', remote)).rejects.toThrow(/already exists/)
   })
 })
