@@ -18,7 +18,7 @@ Firebase는 `VITE_FIREBASE_SYNC_ENABLED=true`와 아래 네 설정값이 모두 
 2. Authentication에서 Google 제공업체를 활성화하고 필요한 지원 이메일 및 OAuth 동의 화면을 설정한다. 테스트 상태인 OAuth 앱은 사용할 계정을 테스트 사용자에 추가한다.
 3. Authentication의 승인된 도메인에 `devthemouse-coder.github.io`를 추가한다. 로컬 시험에 필요한 도메인도 별도로 확인한다.
 4. Cloud Firestore Standard 데이터베이스를 만들고 보관 지역과 요금제를 선택한다. 지역 변경은 제한될 수 있으므로 사전에 확인한다. 공개 테스트 규칙으로 운영하지 않는다.
-5. 이 저장소의 `firestore.rules`를 검토하고 **정확한 프로젝트를 명시해** 배포한다. 예: `npx firebase deploy --only firestore:rules --project PROJECT_ID`. 관리자 SDK는 규칙을 우회하므로 관리 권한도 제한한다.
+5. 이 저장소의 `firestore.rules`를 검토하고 **정확한 프로젝트를 명시해** 배포한다. 예: `npx firebase-tools deploy --only firestore:rules --project PROJECT_ID`. 관리자 SDK는 규칙을 우회하므로 관리 권한도 제한한다.
 6. GitHub 저장소의 Settings → Secrets and variables → Actions → Variables에 다음 공개 웹 앱 설정을 넣는다. 로컬 빌드는 `.env.local`을 사용할 수 있다.
 
 | Actions 변수 | Firebase 웹 앱 설정 |
