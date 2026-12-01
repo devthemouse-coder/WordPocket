@@ -29,8 +29,13 @@ jobs:
         with:
           node-version: 20
           cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - run: npm ci
       - run: npm test
+      - run: npm run test:rules
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
