@@ -32,6 +32,7 @@ const spacing = ref<'compact' | 'relaxed'>('compact')
 const shuffled = ref(false)
 const shuffleRanks = ref<Record<string, number>>({})
 const loading = ref(true)
+const initializing = ref(true)
 const vocabularyLoading = ref(false)
 const vocabularyError = ref(false)
 const vocabulary = ref<Partial<Record<Language, Word[]>>>({})
@@ -58,6 +59,7 @@ const googleAccount = ref<InstanceType<typeof GoogleAccount>>()
 const googleSignedIn = ref(false)
 const localProfile = ref<LocalAccountProfile>()
 const profileError = ref(false)
+const accountRestoreFailed = ref(false)
 const connectingDrive = ref(false)
 const accountSubject = ref<string>()
 const accountData = ref<AccountData>()
@@ -193,6 +195,7 @@ async function signedIn(service: GoogleAuthService) {
       state.value = cached.state
       draft.value = { ...newState().settings, ...cached.state.settings }
       accountMode.value = true
+      accountRestoreFailed.value = false
       restorePoint.value = false
       syncMessage.value = 'syncPending'
       restored = true
@@ -222,28 +225,42 @@ async function localMode(remember = true) {
     restorePoint.value = await hasRestorePoint()
     syncMessage.value = undefined
     if (remember) saveModePreference('local')
+    if (remember) accountRestoreFailed.value = false
     switched = true
   } catch (error) { console.error('Loading local mode failed:', error); storageError.value = true; syncMessage.value = 'syncFailed' }
   finally { busy.value = false }
   if (switched) await applyRoute()
 }
 async function disconnectGoogle() {
-  if (accountMode.value) {
-    await localMode(false)
-    if (accountMode.value) { googleService.value = undefined; googleSignedIn.value = false; profileError.value = true; return }
-  }
-  googleService.value = undefined
-  googleSignedIn.value = false
-  accountSubject.value = undefined
-  accountData.value = undefined
+  if (busy.value || syncBusy.value || connectingDrive.value) return
   busy.value = true
+  let switched = false
   try {
+    const local = accountMode.value ? await loadState() ?? newState() : undefined
+    const hasRestore = accountMode.value ? await hasRestorePoint() : restorePoint.value
     await saveLocalAccountProfile()
+    clearTimeout(syncTimer)
+    if (local) {
+      state.value = local
+      draft.value = { ...newState().settings, ...local.settings }
+      accountMode.value = false
+      restorePoint.value = hasRestore
+      switched = true
+    }
     localProfile.value = undefined
+    googleService.value = undefined
+    googleSignedIn.value = false
+    accountSubject.value = undefined
+    accountData.value = undefined
+    syncMessage.value = undefined
+    syncDetail.value = undefined
+    accountRestoreFailed.value = false
+    googleAccount.value?.disconnect()
     profileError.value = false
     announceProfileChange()
   } catch (error) { console.error('Removing account profile failed:', error); profileError.value = true }
   finally { busy.value = false }
+  if (switched) await applyRoute()
 }
 function expiredGoogle() { googleService.value = undefined; syncMessage.value = 'googleExpired'; syncDetail.value = undefined }
 function driveDisconnected() { googleService.value = undefined; syncMessage.value = 'syncPending'; syncDetail.value = undefined }
@@ -274,6 +291,7 @@ async function useAccountMode() {
         state.value = cached.state
         draft.value = { ...newState().settings, ...cached.state.settings }
         accountMode.value = true
+        accountRestoreFailed.value = false
         restorePoint.value = false
         saveModePreference('account')
         syncMessage.value = 'syncPending'
@@ -319,6 +337,7 @@ async function synchronize(enterAccount: boolean) {
       state.value = eventState(head)
       draft.value = { ...newState().settings, ...state.value.settings }
       accountMode.value = true
+      accountRestoreFailed.value = false
       restorePoint.value = false
       if (enterAccount) saveModePreference('account')
       changedMode = enterAccount
@@ -560,17 +579,18 @@ async function restoreProfile(profile: LocalAccountProfile) {
   if (preferredMode.value !== 'account') return
   let cached
   try { cached = await loadCachedAccount(profile.subject) }
-  catch (error) { console.error('Restoring account history failed:', error); syncMessage.value = 'syncFailed'; return }
-  if (!cached) return
+  catch (error) { console.error('Restoring account history failed:', error); syncMessage.value = 'syncFailed'; accountRestoreFailed.value = true; return }
+  if (!cached) { accountRestoreFailed.value = true; return }
   accountData.value = cached.account
   state.value = cached.state
   draft.value = { ...newState().settings, ...cached.state.settings }
   accountMode.value = true
+  accountRestoreFailed.value = false
   restorePoint.value = false
   syncMessage.value = 'syncPending'
 }
 async function reconcileProfile() {
-  if (!profileUpdatePending || reconcilingProfile || busy.value || syncBusy.value || connectingDrive.value || loading.value) return
+  if (!profileUpdatePending || reconcilingProfile || busy.value || syncBusy.value || connectingDrive.value || loading.value || initializing.value) return
   reconcilingProfile = true
   profileUpdatePending = false
   try {
@@ -586,6 +606,7 @@ async function reconcileProfile() {
     accountData.value = undefined
     accountSubject.value = undefined
     localProfile.value = undefined
+    accountRestoreFailed.value = false
     if (stored) await restoreProfile(stored)
     await applyRoute()
   } catch (error) { console.error('Updating account profile failed:', error); profileError.value = true }
@@ -598,20 +619,22 @@ if (profileChannel) profileChannel.onmessage = () => { profileUpdatePending = tr
 function profileStorageChanged(event: StorageEvent) {
   if (!profileChannel && event.key === profileChangeKey) { profileUpdatePending = true; void reconcileProfile() }
 }
-watch([busy, syncBusy, connectingDrive, loading], () => { if (profileUpdatePending) void reconcileProfile() })
+watch([busy, syncBusy, connectingDrive, loading, initializing], () => { if (profileUpdatePending && !initializing.value) void reconcileProfile() })
 onMounted(async () => {
-  await load()
-  if (!storageError.value) {
-    loading.value = true
-    try {
-      const profile = await loadLocalAccountProfile()
-      if (profile) await restoreProfile(profile)
-    } catch (error) { console.error('Restoring account profile failed:', error); profileError.value = true }
-    finally { loading.value = false }
-  }
-  if (!location.hash) history.replaceState({ wordpocketPrevious: false }, '', '#/home')
-  await applyRoute()
-  window.addEventListener('popstate', applyRoute)
+  try {
+    await load()
+    if (!storageError.value) {
+      loading.value = true
+      try {
+        const profile = await loadLocalAccountProfile()
+        if (profile) await restoreProfile(profile)
+      } catch (error) { console.error('Restoring account profile failed:', error); profileError.value = true }
+      finally { loading.value = false }
+    }
+    if (!location.hash) history.replaceState({ wordpocketPrevious: false }, '', '#/home')
+    await applyRoute()
+    window.addEventListener('popstate', applyRoute)
+  } finally { initializing.value = false }
 })
 function online() { if (accountMode.value) scheduleSync() }
 const syncInterval = window.setInterval(() => { if (accountMode.value && navigator.onLine) void synchronize(false) }, 60000)
@@ -621,7 +644,8 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
 
 <template>
   <div class="app" :data-theme="state.settings.theme" :data-font="state.settings.font" :data-size="state.settings.fontSize">
-    <header class="topbar">
+    <div v-if="initializing" class="message" role="status">{{ t('loading') }}</div>
+    <header v-if="!initializing" class="topbar">
       <div class="top-inner">
         <button class="brand" @click="go('home')" aria-label="WordPocket home"><span class="brand-icon">W</span><span>WordPocket<small>{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</small></span></button>
         <nav :aria-label="t('home')">
@@ -633,10 +657,16 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
         </nav>
       </div>
     </header>
-    <main>
+    <main v-if="!initializing">
       <p v-if="preferenceError" class="alert" role="alert">{{ t('modePreferenceError') }}</p>
       <p v-if="profileError" class="alert" role="alert">{{ t('profileStorageError') }}</p>
+      <p v-if="accountRestoreFailed" class="alert" role="alert">{{ t('accountCacheUnavailable') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('accountProgressPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
+      <div v-show="page === 'account' && !loading && !vocabularyLoading && !storageError && !vocabularyError" class="narrow account-page">
+        <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
+        <p class="alert" role="note">{{ t('syncExperimental') }}</p>
+        <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :profile="localProfile" :locked="busy || syncBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" @drive-disconnected="driveDisconnected" />
+      </div>
       <div v-if="loading || vocabularyLoading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
         {{ t('storageError') }} <button class="text-button" @click="load">{{ t('retry') }}</button>
@@ -677,9 +707,6 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
           </form>
         </section>
         <section v-show="page === 'account'" class="narrow account-page">
-          <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
-          <p class="alert" role="note">{{ t('syncExperimental') }}</p>
-          <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :profile="localProfile" :locked="busy || syncBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" @drive-disconnected="driveDisconnected" />
           <div class="card backup-panel">
             <h2>{{ t('dataMode') }}</h2>
             <p role="status" class="mode-status">{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</p>

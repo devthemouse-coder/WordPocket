@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { autoSignInEnabled, GoogleAuthService, loadGoogleIdentity, setAutoSignIn } from './googleAuth'
+import { GoogleAuthService, loadGoogleIdentity, setAutoSignIn, shouldAutoSignIn } from './googleAuth'
 import { translate, type TranslationKey } from './i18n'
 import type { LocalAccountProfile } from './storage'
 import type { UiLanguage } from './types'
@@ -17,6 +17,7 @@ const showLogin = ref(false)
 const error = ref<TranslationKey>()
 let mounted = true
 let restoreTimer: number | undefined
+let generation = 0
 const timer = window.setInterval(() => {
   if (status.value === 'driveConnected' && !service.value?.hasDriveAccess()) {
     status.value = 'signedIn'
@@ -26,60 +27,64 @@ const timer = window.setInterval(() => {
 }, 10000)
 async function prepare() {
   if (!import.meta.env.VITE_GOOGLE_CLIENT_ID) { error.value = 'googleNotConfigured'; return }
+  const currentGeneration = ++generation
   pending.value = true
   error.value = undefined
   try {
     const google = await loadGoogleIdentity()
-    if (!mounted || !element.value) return
+    if (!mounted || currentGeneration !== generation || !element.value) return
     const next = new GoogleAuthService(import.meta.env.VITE_GOOGLE_CLIENT_ID, google)
     service.value = next
-    const automatic = autoSignInEnabled()
+    const automatic = shouldAutoSignIn(props.profile)
     next.renderLogin(element.value, () => {
-      if (!mounted) return
+      if (!mounted || currentGeneration !== generation) return
       clearTimeout(restoreTimer)
       restoring.value = false
-      status.value = 'signedIn'
+      status.value = next.hasDriveAccess() ? 'driveConnected' : 'signedIn'
       setAutoSignIn(true)
       emit('signedIn', next)
       error.value = undefined
-      if (navigator.userActivation?.isActive) void connect()
-    }, () => { if (mounted) { clearTimeout(restoreTimer); restoring.value = false; error.value = 'googleIdentityError' } }, automatic)
+      if (!next.hasDriveAccess() && navigator.userActivation?.isActive) void connect()
+    }, () => { if (mounted && currentGeneration === generation) { clearTimeout(restoreTimer); restoring.value = false; error.value = 'googleIdentityError' } }, automatic, props.profile?.subject)
     if (automatic) {
       restoring.value = true
       restoreTimer = window.setTimeout(() => {
-        if (mounted && status.value === 'signedOut') { restoring.value = false; if (!props.profile) error.value = 'googleResumeRequired' }
+        if (mounted && currentGeneration === generation && status.value === 'signedOut') { restoring.value = false; if (!props.profile) error.value = 'googleResumeRequired' }
       }, 8000)
       try { next.promptAutoSignIn() }
       catch { clearTimeout(restoreTimer); restoring.value = false; if (!props.profile) error.value = 'googleResumeRequired' }
     }
-  } catch { if (mounted) error.value = 'googleLoadError' }
-  finally { if (mounted) pending.value = false }
+  } catch { if (mounted && currentGeneration === generation) error.value = 'googleLoadError' }
+  finally { if (mounted && currentGeneration === generation) pending.value = false }
 }
 async function connect(): Promise<boolean> {
   if (!service.value || pending.value) return false
+  const currentService = service.value
   pending.value = true
   error.value = undefined
   try {
-    await service.value.connectDrive()
-    if (mounted) { status.value = 'driveConnected'; emit('connected', service.value); return true }
+    await currentService.connectDrive()
+    if (mounted && service.value === currentService) { status.value = 'driveConnected'; emit('connected', currentService); return true }
     return false
   } catch {
-    if (mounted) { status.value = 'signedIn'; error.value = 'googleDriveError' }
+    if (mounted && service.value === currentService) { status.value = 'signedIn'; error.value = 'googleDriveError' }
     return false
-  } finally { if (mounted) pending.value = false }
+  } finally { if (mounted && service.value === currentService) pending.value = false }
 }
-function disconnect(notify = true) {
+function disconnect() {
+  generation++
   clearTimeout(restoreTimer)
   restoring.value = false
+  pending.value = false
   setAutoSignIn(false)
-  if (notify) emit('disconnected')
-  service.value?.disconnect()
-  service.value = undefined
-  status.value = 'signedOut'
-  error.value = undefined
-  showLogin.value = false
-  element.value?.replaceChildren()
-  if (navigator.onLine) void prepare()
+  try { service.value?.disconnect(); error.value = undefined }
+  catch (reason) { console.error('Disabling Google auto-selection failed:', reason); error.value = 'googleIdentityError' }
+  finally {
+    service.value = undefined
+    status.value = 'signedOut'
+    showLogin.value = false
+    element.value?.replaceChildren()
+  }
 }
 function disconnectDrive() {
   service.value?.disconnectDrive()
@@ -95,17 +100,18 @@ function invalidateDrive() {
 }
 function requireSignIn() { showLogin.value = true; if (!service.value && navigator.onLine) void prepare() }
 function reset() {
+  generation++
   clearTimeout(restoreTimer)
   restoring.value = false
+  pending.value = false
   service.value?.dispose()
   service.value = undefined
   status.value = 'signedOut'
   error.value = undefined
   showLogin.value = false
   element.value?.replaceChildren()
-  if (navigator.onLine) void prepare()
 }
-defineExpose({ connect, requireSignIn, reset, invalidateDrive })
+defineExpose({ connect, requireSignIn, reset, invalidateDrive, disconnect })
 onMounted(() => { if (navigator.onLine) void prepare() })
 onUnmounted(() => { mounted = false; clearInterval(timer); clearTimeout(restoreTimer); service.value?.dispose() })
 </script>
@@ -122,7 +128,7 @@ onUnmounted(() => { mounted = false; clearInterval(timer); clearTimeout(restoreT
     <div v-show="status === 'signedOut' && (!profile || showLogin)" ref="element"></div>
     <button v-if="status === 'signedIn'" class="secondary" :disabled="pending" @click="connect">{{ t('googleConnectDrive') }}</button>
     <button v-if="status === 'driveConnected'" class="secondary" :disabled="pending || locked" @click="disconnectDrive">{{ t('googleDisconnectDrive') }}</button>
-    <button v-if="profile || status !== 'signedOut'" class="secondary" :disabled="pending || locked" @click="disconnect()">{{ t('googleDisconnect') }}</button>
+    <button v-if="profile || status !== 'signedOut'" class="secondary" :disabled="pending || locked" @click="emit('disconnected')">{{ t('googleDisconnect') }}</button>
     <p v-if="error" class="alert" role="alert">{{ t(error) }}</p>
   </div>
 </template>

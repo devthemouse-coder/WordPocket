@@ -13,7 +13,7 @@ interface TokenResponse {
 interface GoogleIdentity {
   accounts: {
     id: {
-      initialize(config: { client_id: string; nonce: string; auto_select: boolean; use_fedcm_for_button: boolean; button_auto_select: boolean; callback: (response: { credential: string }) => void }): void
+      initialize(config: { client_id: string; nonce: string; auto_select: boolean; use_fedcm_for_button: boolean; button_auto_select: boolean; login_hint?: string; callback: (response: { credential: string }) => void }): void
       renderButton(element: HTMLElement, options: { theme: string; size: string; type: string }): void
       prompt(): void
       disableAutoSelect(): void
@@ -38,6 +38,9 @@ const autoSignInKey = 'wordpocket-google-returning'
 export function autoSignInEnabled(): boolean {
   try { return localStorage.getItem(autoSignInKey) === '1' }
   catch (error) { console.warn('Automatic sign-in preference unavailable:', error); return false }
+}
+export function shouldAutoSignIn(profile?: LocalAccountProfile): boolean {
+  return !!profile && autoSignInEnabled()
 }
 export function setAutoSignIn(enabled: boolean): void {
   try {
@@ -92,17 +95,20 @@ export class GoogleAuthService {
     private readonly driveVerifier: typeof verifyDriveAccount = verifyDriveAccount
   ) {}
 
-  renderLogin(element: HTMLElement, onLogin: () => void, onError: () => void, autoSelect = false): void {
+  renderLogin(element: HTMLElement, onLogin: () => void, onError: () => void, autoSelect = false, loginHint?: string): void {
     const nonce = crypto.randomUUID()
     this.google.accounts.id.initialize({
       client_id: this.clientId, nonce, auto_select: autoSelect, use_fedcm_for_button: true, button_auto_select: autoSelect,
+      ...(autoSelect && loginHint ? { login_hint: loginHint } : {}),
       callback: response => {
         if (this.disposed) return
         const generation = ++this.generation
-        this.token = undefined
-        this.profile = undefined
         void this.credentialVerifier(response.credential, this.clientId, nonce).then(profile => {
           if (generation !== this.generation) return
+          if (profile.subject !== this.profile?.subject) {
+            this.token = undefined
+            this.expiresAt = 0
+          }
           this.profile = profile
           onLogin()
         }).catch(() => { if (generation === this.generation) onError() })
@@ -123,10 +129,12 @@ export class GoogleAuthService {
           if (response.error || !response.access_token || !response.expires_in || !Number.isFinite(response.expires_in) || response.expires_in <= 0 ||
               !response.scope?.split(' ').includes(DRIVE_SCOPE)) { reject(new Error('Drive permission not granted')); return }
           const token = response.access_token
+          const expiresAt = Date.now() + response.expires_in * 1000
           void this.driveVerifier(token, subject).then(() => {
             if (generation !== this.generation) throw new Error('Session changed')
+            if (Date.now() >= expiresAt) throw new Error('Drive access expired')
             this.token = token
-            this.expiresAt = Date.now() + response.expires_in! * 1000
+            this.expiresAt = expiresAt
             resolve()
           }).catch(reject)
         },

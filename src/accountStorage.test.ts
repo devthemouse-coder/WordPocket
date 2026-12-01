@@ -36,3 +36,28 @@ it('persists and removes the local profile without changing either history', asy
   expect(await loadState()).toEqual(local)
   expect(await loadAccount(subject)).toEqual(account)
 })
+
+it('rejects a damaged profile without altering local or account history and permits explicit recovery', async () => {
+  const subject = crypto.randomUUID()
+  const local = newState()
+  local.settings.dailyGoal = 13
+  await saveState(local)
+  const account = { revision: crypto.randomUUID(), head: null, events: [] }
+  await saveAccount(subject, account)
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('wordpocket', 1)
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      const tx = db.transaction('app', 'readwrite')
+      tx.objectStore('app').put({ subject: 42, method: 'google' }, 'accountProfile')
+      tx.oncomplete = () => { db.close(); resolve() }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+    }
+  })
+  await expect(loadLocalAccountProfile()).rejects.toThrow('Invalid saved account profile')
+  expect(await loadState()).toEqual(local)
+  expect(await loadAccount(subject)).toEqual(account)
+  await saveLocalAccountProfile({ subject, method: 'google' })
+  expect(await loadLocalAccountProfile()).toEqual({ subject, method: 'google' })
+})

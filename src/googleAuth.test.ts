@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose'
-import { autoSignInEnabled, GoogleAuthService, setAutoSignIn, verifyCredential, verifyDriveAccount } from './googleAuth'
+import { autoSignInEnabled, GoogleAuthService, setAutoSignIn, shouldAutoSignIn, verifyCredential, verifyDriveAccount } from './googleAuth'
 
 describe('Google identity verification', () => {
   it('requires a valid signature, client ID, nonce and expiration', async () => {
@@ -45,9 +45,12 @@ describe('Drive account verification', () => {
       expect(autoSignInEnabled()).toBe(false)
       setAutoSignIn(true)
       expect(autoSignInEnabled()).toBe(true)
+      expect(shouldAutoSignIn()).toBe(false)
+      expect(shouldAutoSignIn({ subject: 'subject', method: 'google' })).toBe(true)
       expect([...values.values()]).toEqual(['1'])
       setAutoSignIn(false)
       expect(autoSignInEnabled()).toBe(false)
+      expect(shouldAutoSignIn({ subject: 'subject', method: 'google' })).toBe(false)
     })
 
     it('uses supported auto-select and avoids repeated consent while checking the account', async () => {
@@ -63,8 +66,8 @@ describe('Drive account verification', () => {
       const verify = vi.fn().mockResolvedValue({ subject: 'subject', method: 'google' })
       const verifyAccount = vi.fn().mockResolvedValue(undefined)
       const service = new GoogleAuthService('client', google, verify, verifyAccount)
-      service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, signedIn, vi.fn(), true)
-      expect(initialize.mock.calls[0][0]).toMatchObject({ auto_select: true, use_fedcm_for_button: true, button_auto_select: true })
+      service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, signedIn, vi.fn(), true, 'subject')
+      expect(initialize.mock.calls[0][0]).toMatchObject({ auto_select: true, use_fedcm_for_button: true, button_auto_select: true, login_hint: 'subject' })
       service.promptAutoSignIn()
       expect(prompt).toHaveBeenCalledOnce()
       credentialCallback({ credential: 'signed-id' })
@@ -85,6 +88,106 @@ describe('Drive account verification', () => {
       service.disconnect()
       expect(service.hasDriveAccess()).toBe(false)
       expect(google.accounts.id.disableAutoSelect).toHaveBeenCalledOnce()
+    })
+
+    it('keeps verified identity and Drive access through a failed or same-account identity refresh', async () => {
+      let callback: (value: { credential: string }) => void = () => {}
+      const google = { accounts: {
+        id: { initialize: (config: { callback: typeof callback }) => { callback = config.callback }, renderButton: vi.fn(), disableAutoSelect: vi.fn(), prompt: vi.fn() },
+        oauth2: { initTokenClient: (config: { callback: (value: { access_token: string; expires_in: number; scope: string }) => void }) => ({
+          requestAccessToken: () => config.callback({ access_token: 'token', expires_in: 60, scope: 'openid https://www.googleapis.com/auth/drive.appdata' })
+        }) }
+      } }
+      const verifier = vi.fn().mockResolvedValueOnce({ subject: 'a', method: 'google' })
+        .mockRejectedValueOnce(new Error('invalid')).mockResolvedValueOnce({ subject: 'a', method: 'google' })
+        .mockResolvedValueOnce({ subject: 'b', method: 'google' })
+      const service = new GoogleAuthService('client', google, verifier, vi.fn().mockResolvedValue(undefined))
+      const login = vi.fn(), error = vi.fn()
+      service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, login, error)
+      callback({ credential: 'first' })
+      await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(1))
+      await service.connectDrive()
+      callback({ credential: 'bad' })
+      await vi.waitFor(() => expect(error).toHaveBeenCalledOnce())
+      expect(service.verifiedSubject()).toBe('a')
+      expect(service.hasDriveAccess()).toBe(true)
+      callback({ credential: 'same' })
+      await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(2))
+      expect(service.hasDriveAccess()).toBe(true)
+      callback({ credential: 'other' })
+      await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(3))
+      expect(service.verifiedSubject()).toBe('b')
+      expect(service.hasDriveAccess()).toBe(false)
+    })
+
+    it('expires Drive access without removing the signed-in identity', async () => {
+      let callback: (value: { credential: string }) => void = () => {}
+      const google = { accounts: {
+        id: { initialize: (config: { callback: typeof callback }) => { callback = config.callback }, renderButton: vi.fn(), disableAutoSelect: vi.fn(), prompt: vi.fn() },
+        oauth2: { initTokenClient: (config: { callback: (value: { access_token: string; expires_in: number; scope: string }) => void }) => ({
+          requestAccessToken: () => config.callback({ access_token: 'token', expires_in: 1, scope: 'openid https://www.googleapis.com/auth/drive.appdata' })
+        }) }
+      } }
+      const service = new GoogleAuthService('client', google, vi.fn().mockResolvedValue({ subject: 'a', method: 'google' }), vi.fn().mockResolvedValue(undefined))
+      const login = vi.fn()
+      service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, login, vi.fn())
+      callback({ credential: 'first' })
+      await vi.waitFor(() => expect(login).toHaveBeenCalledOnce())
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+      await service.connectDrive()
+      now.mockReturnValue(2000)
+      expect(service.hasDriveAccess()).toBe(false)
+      expect(service.verifiedSubject()).toBe('a')
+      expect(() => service.driveSession()).toThrow('expired')
+      now.mockRestore()
+    })
+
+    it('does not extend the token lifetime while verifying the Drive account', async () => {
+      let callback: (value: { credential: string }) => void = () => {}
+      let finishVerification: () => void = () => {}
+      const google = { accounts: {
+        id: { initialize: (config: { callback: typeof callback }) => { callback = config.callback }, renderButton: vi.fn(), disableAutoSelect: vi.fn(), prompt: vi.fn() },
+        oauth2: { initTokenClient: (config: { callback: (value: { access_token: string; expires_in: number; scope: string }) => void }) => ({
+          requestAccessToken: () => config.callback({ access_token: 'token', expires_in: 1, scope: 'openid https://www.googleapis.com/auth/drive.appdata' })
+        }) }
+      } }
+      const verification = new Promise<void>(resolve => { finishVerification = resolve })
+      const service = new GoogleAuthService('client', google, vi.fn().mockResolvedValue({ subject: 'a', method: 'google' }), () => verification)
+      const login = vi.fn()
+      service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, login, vi.fn())
+      callback({ credential: 'first' })
+      await vi.waitFor(() => expect(login).toHaveBeenCalledOnce())
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+      const connection = service.connectDrive()
+      now.mockReturnValue(2000)
+      finishVerification()
+      await expect(connection).rejects.toThrow('expired')
+      expect(service.verifiedSubject()).toBe('a')
+      expect(service.hasDriveAccess()).toBe(false)
+      now.mockRestore()
+    })
+
+    it('does not accept an in-flight Drive token after sign-out', async () => {
+      let callback: (value: { credential: string }) => void = () => {}
+      let finishVerification: () => void = () => {}
+      const google = { accounts: {
+        id: { initialize: (config: { callback: typeof callback }) => { callback = config.callback }, renderButton: vi.fn(), disableAutoSelect: vi.fn(), prompt: vi.fn() },
+        oauth2: { initTokenClient: (config: { callback: (value: { access_token: string; expires_in: number; scope: string }) => void }) => ({
+          requestAccessToken: () => config.callback({ access_token: 'token', expires_in: 60, scope: 'openid https://www.googleapis.com/auth/drive.appdata' })
+        }) }
+      } }
+      const verification = new Promise<void>(resolve => { finishVerification = resolve })
+      const service = new GoogleAuthService('client', google, vi.fn().mockResolvedValue({ subject: 'a', method: 'google' }), () => verification)
+      const login = vi.fn()
+      service.renderLogin({ replaceChildren: vi.fn() } as unknown as HTMLElement, login, vi.fn())
+      callback({ credential: 'first' })
+      await vi.waitFor(() => expect(login).toHaveBeenCalledOnce())
+      const connection = service.connectDrive()
+      service.disconnect()
+      finishVerification()
+      await expect(connection).rejects.toThrow('Session changed')
+      expect(service.hasDriveAccess()).toBe(false)
+      expect(() => service.verifiedSubject()).toThrow()
     })
   })
   it('rejects expired or revoked access', async () => {
