@@ -4,6 +4,7 @@ import type { Language } from './types'
 import english from '../public/data/wikidata-v2-en.json'
 import japanese from '../public/data/wikidata-v2-ja.json'
 import korean from '../public/data/wikidata-v2-ko.json'
+import englishSupplement from './data/wikidata-en-supplement.json'
 
 const collection = (language: Language) => ({ en: english, ja: japanese, ko: korean })[language]
 afterEach(() => vi.unstubAllGlobals())
@@ -51,5 +52,22 @@ describe('word collection', () => {
     await expect(loadLanguage('en')).rejects.toThrow('404')
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => collection('ja') })))
     await expect(loadLanguage('en')).rejects.toThrow('Invalid vocabulary collection')
+  })
+  it('adds distinct English lexemes without changing existing IDs', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://example.test/' })
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => english })))
+    const loaded = await loadLanguage('en')
+    const allEnglish = [...words.filter(word => word.language === 'en'), ...loaded]
+    const keys = allEnglish.map(word => word.term.normalize('NFKC').trim().toLowerCase())
+    expect(new Set(keys).size).toBe(keys.length)
+    for (const row of english.words) {
+      expect(loaded.find(word => word.id === row.id)?.term).toBe(row.term)
+    }
+    for (const row of englishSupplement.words) {
+      expect(loaded.find(word => word.id === row.id)).toMatchObject({
+        term: row.term, meaning: row.meaning, difficulty: 'unspecified',
+        reviewStatus: 'unreviewed', sourceVerification: 'verified'
+      })
+    }
   })
 })

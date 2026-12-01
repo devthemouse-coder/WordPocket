@@ -1,0 +1,21 @@
+{
+  "source": "Wikidata Lexemes",
+  "license": "CC0-1.0",
+  "retrieved": "2026-12-02",
+  "reviewStatus": "unreviewed",
+  "version": 1,
+  "words": [
+    { "id": "wd-L3672", "language": "en", "term": "fork", "reading": "", "meaning": "갈림길", "category": "Q1084", "sourceLexeme": "L3672", "targetLexeme": "L1011559", "concept": "Q285783" },
+    { "id": "wd-L13005", "language": "en", "term": "dialog", "reading": "", "meaning": "대화", "category": "Q1084", "sourceLexeme": "L13005", "targetLexeme": "L642780", "concept": "Q131395" },
+    { "id": "wd-L39822", "language": "en", "term": "edifice", "reading": "", "meaning": "건물", "category": "Q1084", "sourceLexeme": "L39822", "targetLexeme": "L269902", "concept": "Q41176" },
+    { "id": "wd-L321412", "language": "en", "term": "gratefulness", "reading": "", "meaning": "감사", "category": "Q1084", "sourceLexeme": "L321412", "targetLexeme": "L722045", "concept": "Q2728730" },
+    { "id": "wd-L329222", "language": "en", "term": "thankfulness", "reading": "", "meaning": "감사", "category": "Q1084", "sourceLexeme": "L329222", "targetLexeme": "L722045", "concept": "Q2728730" },
+    { "id": "wd-L227377", "language": "en", "term": "estimation", "reading": "", "meaning": "추산", "category": "Q1084", "sourceLexeme": "L227377", "targetLexeme": "L1473742", "concept": "Q37113960" },
+    { "id": "wd-L5433", "language": "en", "term": "reduction", "reading": "", "meaning": "하락", "category": "Q1084", "sourceLexeme": "L5433", "targetLexeme": "L1475823", "concept": "Q47496130" },
+    { "id": "wd-L227965", "language": "en", "term": "vacationer", "reading": "", "meaning": "관광객", "category": "Q1084", "sourceLexeme": "L227965", "targetLexeme": "L1476026", "concept": "Q5633897" },
+    { "id": "wd-L1457379", "language": "en", "term": "cycle", "reading": "", "meaning": "자전거", "category": "Q1084", "sourceLexeme": "L1457379", "targetLexeme": "L30570", "concept": "Q11442" },
+    { "id": "wd-L1311", "language": "en", "term": "day", "reading": "", "meaning": "낮", "category": "Q1084", "sourceLexeme": "L1311", "targetLexeme": "L743817", "concept": "Q52643" },
+    { "id": "wd-L6527", "language": "en", "term": "lady", "reading": "", "meaning": "여자", "category": "Q1084", "sourceLexeme": "L6527", "targetLexeme": "L743809", "concept": "Q467" },
+    { "id": "wd-L29630", "language": "en", "term": "wedlock", "reading": "", "meaning": "결혼", "category": "Q1084", "sourceLexeme": "L29630", "targetLexeme": "L729573", "concept": "Q8445" }
+  ]
+}
