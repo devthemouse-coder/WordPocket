@@ -11,7 +11,7 @@ import { DriveError } from './googleDrive'
 import { backupFilename, exportBackup, parseBackup } from './backup'
 import { loadLanguage, words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
-import { adoptFirebaseRemote, applyFirebaseRemote, archiveFirebaseMigration, FirebaseMigrationSourceChanged, hasRestorePoint, loadAccount, loadFirebaseLocal, loadFirebaseMigration, loadLocalAccountProfile, loadState, prepareFirebaseMigration, recordFirebaseState, restoreState, saveAccount, saveLocalAccountProfile, saveState, startFirebaseLocal, undoRestore, type AccountData, type FirebaseLocalData, type LocalAccountProfile } from './storage'
+import { adoptFirebaseRemote, applyFirebaseRemote, archiveFirebaseMigration, FirebaseMigrationSourceChanged, hasMeaningfulFirebaseState, hasRestorePoint, loadAccount, loadFirebaseLocal, loadFirebaseMigration, loadLocalAccountProfile, loadState, mergeFirebaseSnapshotStates, prepareFirebaseMigration, recordFirebaseState, restoreState, saveAccount, saveLocalAccountProfile, saveState, startFirebaseLocal, undoRestore, type AccountData, type FirebaseLocalData, type LocalAccountProfile } from './storage'
 import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from './syncEvents'
 import { recordAccountState, syncAccount, SyncStageError } from './syncService'
 import { parseRoute, routeHash, type Page, type Purpose, type Route, type WordFilter } from './navigation'
@@ -378,7 +378,11 @@ function firebaseConsentChanged(uid: string, enabled: boolean, source?: 'local' 
   if (!session || session.identity.uid !== uid) return
   firebaseSession.value = { ...session, consent: enabled }
   if (enabled) void runFirebaseSync(true, source, true)
-  else { clearTimeout(firebaseTimer); firebaseMessage.value = 'firebaseSyncPending' }
+  else {
+    clearTimeout(firebaseTimer)
+    firebaseMessage.value = 'firebaseSyncPending'
+    void localMode(false)
+  }
 }
 async function runFirebaseSync(explicit: boolean, source?: 'local' | 'google-account', allowReenable = false) {
   const session = firebaseSession.value
@@ -405,14 +409,36 @@ async function runFirebaseSync(explicit: boolean, source?: 'local' | 'google-acc
       if (baselines.length === 1) {
         const remote = await readFirebaseMigration(session.db, session.identity, current, generation, baselines[0])
         data = await adoptFirebaseRemote(session.identity.uid, session.identity.googleSubject, remote)
+        const localState = await loadState()
+        if (explicit && localState && hasMeaningfulFirebaseState(localState) &&
+            window.confirm(t('firebaseMergeConfirm'))) {
+          const remoteState = parseBackup(remote.backup)
+          const merged = mergeFirebaseSnapshotStates(localState, remoteState)
+          data = await recordFirebaseState(session.identity.uid, data.revision, merged)
+        }
       } else {
-        if (!source) throw new Error('Select a migration source')
-        let backup = await prepareFirebaseMigration(session.identity.uid, session.identity.googleSubject, source, newState())
+        const localState = await loadState() ?? newState()
+        let mergedState: State | undefined
+        let migrationSource: 'local' | 'google-account' = 'local'
+        if (accountData.value?.head && accountSubject.value === session.identity.googleSubject) {
+          const accountHead = accountData.value.events.find(event => event.id === accountData.value!.head)
+          if (accountHead) {
+            migrationSource = 'google-account'
+            if (hasMeaningfulFirebaseState(localState) && window.confirm(t('firebaseMergeConfirm'))) {
+              mergedState = mergeFirebaseSnapshotStates(localState, eventState(accountHead))
+            }
+          }
+        }
+        let backup = await prepareFirebaseMigration(
+          session.identity.uid, session.identity.googleSubject, migrationSource, mergedState ?? newState(), mergedState
+        )
         try { data = await startFirebaseLocal(session.identity.uid, session.identity.googleSubject, backup.id) }
         catch (error) {
           if (!(error instanceof FirebaseMigrationSourceChanged)) throw error
           await archiveFirebaseMigration(session.identity.uid, session.identity.googleSubject, backup.id)
-          backup = await prepareFirebaseMigration(session.identity.uid, session.identity.googleSubject, source, newState())
+          backup = await prepareFirebaseMigration(
+            session.identity.uid, session.identity.googleSubject, migrationSource, mergedState ?? newState(), mergedState
+          )
           data = await startFirebaseLocal(session.identity.uid, session.identity.googleSubject, backup.id)
         }
       }
@@ -865,6 +891,15 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <p v-if="syncDetail" class="hint">{{ t('syncErrorDetails') }}: {{ syncDetail.label }}<template v-if="syncDetail.status"> · HTTP {{ syncDetail.status }}</template><template v-if="syncDetail.reason"> · {{ syncDetail.reason }}</template></p>
           </div>
         </div>
+        <details v-if="firebaseConfigured" class="card backup-advanced">
+          <summary>{{ t('backupAndAdvanced') }}</summary>
+          <button class="primary backup-action" :disabled="busy" @click="downloadBackup">{{ t('downloadBackup') }}</button>
+          <label class="file-picker" :class="{ disabled: accountMode || firebaseMode || busy || syncBusy || connectingDrive }">
+            <span>{{ t('chooseBackup') }}</span>
+            <input :key="backupInputKey" type="file" accept=".json,application/json" :disabled="accountMode || firebaseMode || busy || syncBusy || connectingDrive" @change="chooseBackup">
+          </label>
+          <button class="secondary backup-action" :disabled="busy || syncBusy || connectingDrive || checkingBackup || !backupPreview || accountMode || firebaseMode" @click="restoreBackup">{{ t('restoreBackup') }}</button>
+        </details>
       </div>
       <div v-if="loading || vocabularyLoading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
@@ -904,39 +939,6 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <label>{{ t('fontSize') }}<select v-model="draft.fontSize"><option value="small">{{ t('small') }}</option><option value="medium">{{ t('medium') }}</option><option value="large">{{ t('large') }}</option></select></label>
             <button class="primary wide" type="submit">{{ t('save') }}</button><p v-if="notice" role="status" class="success">{{ t('saved') }}</p>
           </form>
-        </section>
-        <section v-show="page === 'account'" class="narrow account-page">
-          <div class="card backup-center">
-            <div class="backup-heading"><div><span class="eyebrow">BACKUP &amp; RESTORE</span><h2>{{ t('backup') }}</h2><p class="hint">{{ t('backupIntro') }}</p></div><span class="backup-symbol" aria-hidden="true">↓</span></div>
-            <p class="backup-warning">{{ t('backupPrivacy') }}</p>
-            <div class="backup-step">
-              <div class="backup-step-heading"><span class="step-number">1</span><div><h3>{{ t('backupSaveTitle') }}</h3><p class="hint">{{ accountMode || firebaseMode ? t('backupAccountDesc') : t('backupLocalDesc') }}</p></div></div>
-              <button class="primary backup-action" :disabled="busy" @click="downloadBackup">{{ t('downloadBackup') }}</button>
-            </div>
-            <div class="backup-step">
-              <div class="backup-step-heading"><span class="step-number">2</span><div><h3>{{ t('backupRestoreTitle') }}</h3><p class="hint">{{ t('backupRestoreDesc') }}</p></div></div>
-              <p v-if="accountMode || firebaseMode" class="backup-warning">{{ t('localRestoreOnly') }}</p>
-              <label class="file-picker" :class="{ disabled: accountMode || firebaseMode || busy || syncBusy || connectingDrive }">
-                <span>{{ t('chooseBackup') }}</span>
-                <input :key="backupInputKey" type="file" accept=".json,application/json" :disabled="accountMode || firebaseMode || busy || syncBusy || connectingDrive" @change="chooseBackup">
-              </label>
-              <div v-if="backupFile" class="selected-file">
-                <div><strong>{{ backupFile.name }}</strong><p v-if="checkingBackup" class="hint">{{ t('checkingBackup') }}</p>
-                  <p v-else-if="backupPreview" class="hint">{{ t('backupReady') }} · {{ t('backupRecords') }} {{ Object.keys(backupPreview.records).length }} · {{ t('backupDays') }} {{ backupPreview.studyDates.length }}</p></div>
-                <button class="text-button" :aria-label="t('clearBackup')" @click="clearBackupSelection">{{ t('clearBackup') }}</button>
-              </div>
-              <button class="secondary backup-action" :disabled="busy || syncBusy || connectingDrive || checkingBackup || !backupPreview || accountMode || firebaseMode" @click="restoreBackup">{{ t('restoreBackup') }}</button>
-              <button v-if="restorePoint && !accountMode && !firebaseMode" class="text-button recovery-action" :disabled="busy || syncBusy || connectingDrive" @click="undoBackupRestore">{{ t('undoRestore') }}</button>
-            </div>
-            <p v-if="backupMessage" role="status" class="backup-feedback">{{ t(backupMessage) }}</p>
-          </div>
-          <details class="card event-tools">
-            <summary>{{ t('eventTools') }}</summary>
-            <p class="hint">{{ t('eventPrivacy') }}</p>
-            <button class="secondary" :disabled="syncBusy || !accountData" @click="downloadEvents">{{ t('exportEvents') }}</button>
-            <label>{{ t('selectEvents') }}<input type="file" accept=".json,application/json" @change="eventFile = ($event.target as HTMLInputElement).files?.[0]"></label>
-            <button class="secondary" :disabled="syncBusy || busy || !accountSubject || !eventFile" @click="importEvents">{{ t('importEvents') }}</button>
-          </details>
         </section>
         <section v-if="page === 'study'" class="narrow">
           <button class="back" @click="goBack('home')">← {{ t('back') }}</button>

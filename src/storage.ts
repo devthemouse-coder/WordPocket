@@ -288,7 +288,8 @@ export async function loadFirebaseMigration(uid: string): Promise<FirebaseMigrat
 }
 
 export async function prepareFirebaseMigration(
-  uid: string, googleSubject: string, source: FirebaseMigrationBackup['source'], fallback: State
+  uid: string, googleSubject: string, source: FirebaseMigrationBackup['source'], fallback: State,
+  mergedState?: State
 ): Promise<FirebaseMigrationBackup> {
   firebaseConsentKey(uid)
   accountKey(googleSubject)
@@ -330,6 +331,7 @@ export async function prepareFirebaseMigration(
                 state = eventState(head)
                 sourceRevision = account.revision
               }
+              if (mergedState) state = parseBackup(exportBackup(mergedState))
               const backup = exportBackup(state)
               parseBackup(backup)
               result = {
@@ -354,6 +356,51 @@ export interface FirebaseLocalData {
   state: State
   events: OperationEvent[]
   applied: string[]
+}
+
+export function hasMeaningfulFirebaseState(state: State): boolean {
+  return Object.keys(state.records).length > 0 ||
+    state.studyDates.length > 0 ||
+    state.customWords.length > 0 ||
+    Object.keys(state.plans).length > 0
+}
+
+export function mergeFirebaseSnapshotStates(local: State, remote: State): State {
+  const merged = parseBackup(exportBackup(remote))
+  merged.settings = { ...remote.settings, ...local.settings }
+  merged.records = { ...remote.records }
+  for (const [wordId, localRecord] of Object.entries(local.records)) {
+    const remoteRecord = remote.records[wordId]
+    if (!remoteRecord) {
+      merged.records[wordId] = { ...localRecord }
+      continue
+    }
+    merged.records[wordId] = {
+      attempts: localRecord.attempts + remoteRecord.attempts,
+      remembered: localRecord.remembered + remoteRecord.remembered,
+      lastStudied: [localRecord.lastStudied, remoteRecord.lastStudied].filter(Boolean).sort().at(-1) ?? '',
+      favorite: localRecord.favorite || remoteRecord.favorite,
+      notes: localRecord.notes || remoteRecord.notes ? {
+        meanings: localRecord.notes?.meanings || remoteRecord.notes?.meanings || '',
+        synonyms: localRecord.notes?.synonyms || remoteRecord.notes?.synonyms || '',
+        context: localRecord.notes?.context || remoteRecord.notes?.context || '',
+        paraphrase: localRecord.notes?.paraphrase || remoteRecord.notes?.paraphrase || ''
+      } : undefined,
+      mastery: localRecord.mastery ?? remoteRecord.mastery,
+      nextReview: [localRecord.nextReview, remoteRecord.nextReview].filter((value): value is string => !!value).sort().at(-1)
+    }
+  }
+  merged.studyDates = [...new Set([...remote.studyDates, ...local.studyDates])].sort()
+  merged.plans = { ...remote.plans, ...local.plans }
+  merged.customWords = [...remote.customWords]
+  for (const word of local.customWords) {
+    const index = merged.customWords.findIndex(candidate => candidate.id === word.id)
+    if (index < 0) merged.customWords.push(word)
+  }
+  if (merged.records && Object.values(merged.records).some(record => record.remembered > record.attempts)) {
+    throw new Error('Cannot safely merge conflicting learning records')
+  }
+  return parseBackup(exportBackup(merged))
 }
 
 function firebaseLocalKey(uid: string): string {

@@ -55,12 +55,14 @@ async function updateUser(next: User | null) {
   emit('session', undefined)
   if (!next) return
   try {
-    const enabled = await loadFirebaseConsent(next.uid)
+    const enabled = true
+    await saveFirebaseConsent(next.uid, enabled)
     if (alive && revision === identityRevision && auth.value && db.value) {
       consent.value = enabled
       emit('session', {
         auth: auth.value, db: db.value, identity: { uid: next.uid, googleSubject: googleSubject(next) }, consent: enabled
       })
+      emit('consentChanged', next.uid, true, props.defaultSource ?? 'local')
     }
   } catch (reason) {
     if (alive && revision === identityRevision) reportError(reason, 'consent load')
@@ -140,38 +142,36 @@ async function deleteCloud() {
 </script>
 
 <template>
-  <section class="card">
-    <h2>{{ t('firebaseTitle') }}</h2>
-    <p class="hint">{{ t('firebasePrivacy') }}</p>
+  <section class="card firebase-account-card">
+    <div class="account-card-heading">
+      <div>
+        <span class="eyebrow">ACCOUNT</span>
+        <h2>{{ t('firebaseTitle') }}</h2>
+      </div>
+      <span class="account-status" :class="{ connected: !!user }">{{ user ? t('firebaseSignedIn') : t('firebaseSignedOut') }}</span>
+    </div>
+    <p class="account-notice">{{ t('firebasePrivacy') }}</p>
     <p v-if="!syncAvailable" class="hint">{{ t('firebasePending') }}</p>
     <p v-if="!available && !pending">{{ t('firebaseUnavailable') }}</p>
     <template v-if="available">
-      <p>{{ user ? (user.displayName || user.email || t('firebaseTitle')) : t('firebaseNoAccount') }}</p>
-      <p v-if="user">{{ t(consent ? 'firebaseOn' : 'firebaseOff') }}</p>
-      <button v-if="!user" class="secondary" :disabled="pending" @click="login">{{ t('firebaseLogin') }}</button>
+      <p v-if="user" class="account-person">
+        <strong>{{ user.displayName || t('firebaseSignedIn') }}</strong>
+        <span v-if="user.email">{{ user.email }}</span>
+      </p>
+      <p v-if="user" class="sync-status">{{ t(consent ? 'firebaseAutoOn' : 'firebaseSyncPending') }}</p>
+      <button v-if="!user" class="primary account-primary" :disabled="pending" @click="login">{{ t('firebaseLogin') }}</button>
       <template v-else>
-        <template v-if="!consent">
-          <p class="hint">{{ t('firebaseSetupNote') }}</p>
-          <label>{{ t('firebaseSource') }}
-            <select v-model="source">
-              <option value="local">{{ t('firebaseSourceLocal') }}</option>
-              <option value="google-account">{{ t('firebaseSourceAccount') }}</option>
-            </select>
-          </label>
-          <button class="secondary" :disabled="pending || locked || !syncAvailable" @click="changeConsent(true)">{{ t('firebaseEnable') }}</button>
-        </template>
-        <template v-else>
-          <label v-if="!active">{{ t('firebaseSource') }}
-            <select v-model="source">
-              <option value="local">{{ t('firebaseSourceLocal') }}</option>
-              <option value="google-account">{{ t('firebaseSourceAccount') }}</option>
-            </select>
-          </label>
-          <button class="secondary" :disabled="pending || locked" @click="emit('syncRequested', source)">{{ t('firebaseSyncNow') }}</button>
-          <button class="secondary" :disabled="pending || locked" @click="changeConsent(false)">{{ t('firebaseDisable') }}</button>
-        </template>
-        <button class="secondary" :disabled="pending || locked" @click="deleteCloud">{{ t('firebaseDelete') }}</button>
-        <button class="secondary" :disabled="pending || locked" @click="logout">{{ t('firebaseLogout') }}</button>
+        <button class="secondary account-primary" :disabled="pending || locked" @click="emit('syncRequested', source)">
+          {{ t('firebaseSyncNow') }}
+        </button>
+        <details class="account-advanced">
+          <summary>{{ t('dataManagement') }}</summary>
+          <div class="advanced-actions">
+            <button class="text-button" :disabled="pending || locked" @click="changeConsent(false)">{{ t('firebasePause') }}</button>
+            <button class="text-button" :disabled="pending || locked" @click="deleteCloud">{{ t('firebaseCloudDelete') }}</button>
+            <button class="text-button" :disabled="pending || locked" @click="logout">{{ t('firebaseLogoutSimple') }}</button>
+          </div>
+        </details>
       </template>
     </template>
     <p v-if="error" class="alert" role="alert">{{ t('firebaseError') }}<template v-if="errorCode"> ({{ errorCode }})</template><template v-if="errorHelp"> · {{ t(errorHelp) }}</template></p>

@@ -40,17 +40,12 @@ describe('Firebase account consent', () => {
     mocks.signIn.mockResolvedValue(undefined)
   })
 
-  it('requires explicit consent, defaults to local data, and permits withdrawal', async () => {
+  it('enables sync automatically after sign-in and permits pausing it', async () => {
     const wrapper = mount(FirebaseAccount, { props: { language: 'en', syncAvailable: true } })
-    await flushPromises()
-    const enable = wrapper.findAll('button').find(button => button.text() === 'Consent to cloud sync')!
-    expect(enable.attributes('disabled')).toBeUndefined()
-    expect(mocks.saveConsent).not.toHaveBeenCalled()
-    await enable.trigger('click')
     await flushPromises()
     expect(mocks.saveConsent).toHaveBeenCalledWith('uid', true)
     expect(wrapper.emitted('consentChanged')?.[0]).toEqual(['uid', true, 'local'])
-    const disable = wrapper.findAll('button').find(button => button.text() === 'Disable sync on this device')!
+    const disable = wrapper.findAll('button').find(button => button.text() === 'Pause sync')!
     await disable.trigger('click')
     await flushPromises()
     expect(mocks.saveConsent).toHaveBeenCalledWith('uid', false)
@@ -58,22 +53,12 @@ describe('Firebase account consent', () => {
     wrapper.unmount()
   })
 
-  it('offers the current legacy account history as the default migration source', async () => {
-    const wrapper = mount(FirebaseAccount, { props: { language: 'en', syncAvailable: true, defaultSource: 'google-account' } })
-    await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === 'Consent to cloud sync')!.trigger('click')
-    await flushPromises()
-    expect(wrapper.emitted('consentChanged')?.[0]).toEqual(['uid', true, 'google-account'])
-    wrapper.unmount()
-  })
-
   it('restores a previously authorized session without another sign-in or consent', async () => {
-    mocks.consent.mockResolvedValue(true)
     const wrapper = mount(FirebaseAccount, { props: { language: 'en', syncAvailable: true } })
     await flushPromises()
     expect(mocks.signIn).not.toHaveBeenCalled()
-    expect(mocks.saveConsent).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('Sync authorized on this device')
+    expect(mocks.saveConsent).toHaveBeenCalledWith('uid', true)
+    expect(wrapper.text()).toContain('This device and its study history sync automatically.')
     const sessions = wrapper.emitted('session') ?? []
     expect(sessions[sessions.length - 1]?.[0]).toMatchObject({ identity: { uid: 'uid' }, consent: true })
     wrapper.unmount()
@@ -106,7 +91,7 @@ describe('Firebase account consent', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     const wrapper = mount(FirebaseAccount, { props: { language: 'en', syncAvailable: true } })
     await flushPromises()
-    const remove = wrapper.findAll('button').find(button => button.text() === 'Delete cloud data')!
+    const remove = wrapper.findAll('button').find(button => button.text() === 'Delete account study data')!
     await remove.trigger('click')
     expect(mocks.deleteCloud).not.toHaveBeenCalled()
     await remove.trigger('click')
