@@ -8,7 +8,8 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run",
-    "test:rules": "firebase emulators:exec --project demo-wordpocket --only firestore \"node --test tests/firestore.rules.mjs\""
+    "test:rules": "firebase emulators:exec --project demo-wordpocket --only firestore \"node --test tests/firestore.rules.mjs\"",
+    "test:firebase": "firebase emulators:exec --project demo-wordpocket --only firestore \"vitest run src/firebaseMigration.emulator.test.ts\""
   },
   "dependencies": {
     "firebase": "^12.19.0",

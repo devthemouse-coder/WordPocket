@@ -1,0 +1,123 @@
+import {
+  collection, doc, getDocFromServer, getDocsFromServer, limit, query, runTransaction,
+  type DocumentReference, type Firestore
+} from 'firebase/firestore'
+import { z } from 'zod'
+import { loadFirebaseConsent, loadFirebaseLocal, validateMigration, type FirebaseMigrationBackup } from './storage'
+
+export interface FirebaseIdentity { uid: string; googleSubject: string }
+type CurrentIdentity = () => FirebaseIdentity | undefined
+
+async function authorize(identity: FirebaseIdentity, current: CurrentIdentity): Promise<void> {
+  const active = current()
+  if (!active || active.uid !== identity.uid || active.googleSubject !== identity.googleSubject) throw new Error('Firebase account changed')
+  if (!await loadFirebaseConsent(identity.uid)) throw new Error('Firebase sync consent is required')
+  const after = current()
+  if (!after || after.uid !== identity.uid || after.googleSubject !== identity.googleSubject) throw new Error('Firebase account changed')
+}
+
+export async function enableFirebaseCloud(db: Firestore, identity: FirebaseIdentity, current: CurrentIdentity): Promise<string> {
+  await authorize(identity, current)
+  const control = doc(db, 'users', identity.uid)
+  const snapshot = await getDocFromServer(control)
+  if (snapshot.exists() && snapshot.data().enabled === true) {
+    const generation = z.string().uuid().parse(snapshot.data().generation)
+    return generation
+  }
+  for (const name of ['events', 'chunks']) {
+    const page = await getDocsFromServer(query(collection(db, 'users', identity.uid, name), limit(1)))
+    if (!page.empty) throw new Error('Cloud deletion is incomplete')
+  }
+  await authorize(identity, current)
+  return runTransaction(db, async transaction => {
+    const before = await transaction.get(control)
+    await authorize(identity, current)
+    if (before.exists() && before.data().enabled === true) return z.string().uuid().parse(before.data().generation)
+    const generation = crypto.randomUUID()
+    transaction.set(control, { enabled: true, generation })
+    return generation
+  })
+}
+
+function base64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 16384) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384))
+  }
+  return btoa(binary)
+}
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value)
+  return Uint8Array.from(binary, char => char.charCodeAt(0))
+}
+
+async function digest(bytes: Uint8Array): Promise<string> {
+  const data = new Uint8Array(bytes)
+  const hash = await crypto.subtle.digest('SHA-256', data.buffer)
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function putImmutable(
+  db: Firestore, ref: DocumentReference, payload: string, generation: string,
+  identity: FirebaseIdentity, current: CurrentIdentity
+): Promise<void> {
+  await authorize(identity, current)
+  await runTransaction(db, async transaction => {
+    const existing = await transaction.get(ref)
+    await authorize(identity, current)
+    if (existing.exists()) {
+      if (existing.data().payload !== payload || existing.data().generation !== generation) throw new Error('Cloud document ID collision')
+      return
+    }
+    transaction.set(ref, { payload, generation })
+  })
+}
+
+const manifestSchema = z.object({
+  format: z.literal('wordpocket-firebase-baseline'), version: z.literal(1), id: z.string().uuid(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.number().int().nonnegative().safe(),
+  chunks: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/)).min(1)
+}).strict()
+
+export async function uploadFirebaseMigration(
+  db: Firestore, identity: FirebaseIdentity, current: CurrentIdentity, generation: string,
+  candidate: FirebaseMigrationBackup
+): Promise<void> {
+  const migration = validateMigration(candidate)
+  if (migration.uid !== identity.uid || migration.googleSubject !== identity.googleSubject) throw new Error('Migration identity mismatch')
+  if (migration.heads.length > 1) throw new Error('Account history has unresolved conflicts')
+  await authorize(identity, current)
+  const local = await loadFirebaseLocal(identity.uid)
+  if (!local || local.baselineId !== migration.id || local.baseline !== migration.backup) throw new Error('Firebase local baseline is not ready')
+  const data = new TextEncoder().encode(JSON.stringify(migration))
+  const chunks: string[] = []
+  for (let offset = 0, index = 0; offset < data.length; offset += 240000, index++) {
+    const chunkId = `${migration.id}_${index}`
+    chunks.push(chunkId)
+    await putImmutable(db, doc(db, 'users', identity.uid, 'chunks', chunkId),
+      base64(data.subarray(offset, offset + 240000)), generation, identity, current)
+  }
+  const manifest = { format: 'wordpocket-firebase-baseline', version: 1, id: migration.id, sha256: await digest(data), bytes: data.length, chunks }
+  const ref = doc(db, 'users', identity.uid, 'events', `baseline_${migration.id}`)
+  const payload = JSON.stringify(manifest)
+  await putImmutable(db, ref, payload, generation, identity, current)
+
+  await authorize(identity, current)
+  const stored = await getDocFromServer(ref)
+  if (!stored.exists() || stored.data().generation !== generation || stored.data().payload !== payload) throw new Error('Cloud baseline verification failed')
+  const verified = manifestSchema.parse(JSON.parse(stored.data().payload))
+  const parts: Uint8Array[] = []
+  for (const chunkId of verified.chunks) {
+    await authorize(identity, current)
+    const chunk = await getDocFromServer(doc(db, 'users', identity.uid, 'chunks', chunkId))
+    if (!chunk.exists() || chunk.data().generation !== generation || typeof chunk.data().payload !== 'string') throw new Error('Cloud chunk verification failed')
+    parts.push(decodeBase64(chunk.data().payload))
+  }
+  const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
+  let position = 0
+  for (const part of parts) { bytes.set(part, position); position += part.length }
+  if (bytes.length !== verified.bytes || await digest(bytes) !== verified.sha256) throw new Error('Cloud baseline verification failed')
+  const restored = validateMigration(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
+  if (JSON.stringify(restored) !== JSON.stringify(migration)) throw new Error('Cloud migration content mismatch')
+}

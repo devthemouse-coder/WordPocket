@@ -253,7 +253,7 @@ const migrationSchema = z.object({
   sourceRevision: z.string().optional(), heads: z.array(z.string().uuid())
 }).strict()
 
-function validateMigration(value: unknown): FirebaseMigrationBackup {
+export function validateMigration(value: unknown): FirebaseMigrationBackup {
   const migration = migrationSchema.parse(value)
   parseBackup(migration.backup)
   if (migration.source === 'google-account') {
