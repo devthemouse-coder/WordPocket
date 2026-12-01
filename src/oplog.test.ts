@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { replayOperations, unionOperations, type Operation, type OperationEvent } from './oplog'
-import { newState } from './study'
+import { operationsBetween, replayOperations, unionOperations, type Operation, type OperationEvent } from './oplog'
+import { answer, newState } from './study'
 
 const baseline = '00000000-0000-4000-8000-000000000001'
 const device = '00000000-0000-4000-8000-000000000002'
@@ -46,5 +46,29 @@ describe('operation history', () => {
     const other = event(5, [{ type: 'setting', field: 'language', value: 'ja' }])
     expect(replayOperations(baseline, newState(), [first, same]).state!.settings.language).toBe('ko')
     expect(replayOperations(baseline, newState(), [first, other]).conflicts).toEqual([id(3), id(5)])
+  })
+
+  it('derives and replays a complete study transition without changing its source', () => {
+    const before = newState()
+    before.plans['2026-01-01:en'] = { date: '2026-01-01', language: 'en', assigned: ['a'], queue: ['a'], completed: [] }
+    const after = structuredClone(before)
+    answer(after, after.plans['2026-01-01:en'], true)
+    const changes = operationsBetween(before, after)
+    expect(changes.some(item => item.type === 'study')).toBe(true)
+    expect(replayOperations(baseline, before, [event(3, changes)]).state).toEqual(after)
+    expect(before.records).toEqual({})
+  })
+
+  it('expresses resets as tombstones and rejects unsupported changes', () => {
+    const before = newState()
+    before.records.a = { attempts: 2, remembered: 1, lastStudied: '2026-01-01', favorite: false }
+    const after = structuredClone(before)
+    after.records.a.attempts = 0
+    after.records.a.remembered = 0
+    const changes = operationsBetween(before, after)
+    expect(changes[0]).toEqual({ type: 'deleteRecord', wordId: 'a' })
+    expect(replayOperations(baseline, before, [event(3, changes)]).state).toEqual(after)
+    const changed = { ...after, extra: true }
+    expect(() => operationsBetween(after, changed)).toThrow(/Unsupported/)
   })
 })

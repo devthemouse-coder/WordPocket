@@ -153,7 +153,7 @@ export function replayOperations(baselineId: string, baseline: State, input: rea
       case 'plan': Object.assign(state.plans, { [op.key]: op.value }); break
       case 'deletePlan': delete state.plans[op.key]; break
       case 'studyDate':
-        state.studyDates = op.present ? [...new Set([...state.studyDates, op.date])].sort() : state.studyDates.filter(date => date !== op.date)
+        state.studyDates = op.present ? [...new Set([...state.studyDates, op.date])] : state.studyDates.filter(date => date !== op.date)
         break
       case 'word': {
         if (!op.value || typeof op.value !== 'object' || !('id' in op.value) || op.value.id !== op.wordId) throw new Error('Word ID mismatch')
@@ -161,13 +161,81 @@ export function replayOperations(baselineId: string, baseline: State, input: rea
           format: 'wordpocket-backup', backupVersion: 1, exportedAt: new Date().toISOString(),
           state: { ...state, customWords: [op.value] }
         })).customWords[0]
-        state.customWords = state.customWords.filter(word => word.id !== op.wordId)
-        state.customWords.push(validated)
-        state.customWords.sort((a, b) => a.id.localeCompare(b.id))
+        const index = state.customWords.findIndex(word => word.id === op.wordId)
+        if (index < 0) state.customWords.push(validated)
+        else state.customWords[index] = validated
         break
       }
       case 'deleteWord': state.customWords = state.customWords.filter(word => word.id !== op.wordId); break
     }
   }
   return { state: parseBackup(exportBackup(state)), conflicts: [] }
+}
+
+export function operationsBetween(before: State, after: State): Operation[] {
+  const original = parseBackup(exportBackup(before))
+  const next = parseBackup(exportBackup(after))
+  const operations: Operation[] = []
+  const settings = ['uiLanguage', 'language', 'dailyGoal', 'duration', 'difficulty', 'topic', 'purpose', 'theme', 'font', 'fontSize'] as const
+  for (const field of settings) {
+    if (canonical(original.settings[field]) === canonical(next.settings[field])) continue
+    const value = next.settings[field]
+    if (value === undefined) {
+      if (field !== 'purpose') throw new Error('Required setting removed')
+      operations.push({ type: 'deletePurpose' })
+    } else operations.push({ type: 'setting', field, value })
+  }
+  const fields = ['lastStudied', 'favorite', 'notes', 'mastery', 'nextReview'] as const
+  for (const wordId of new Set([...Object.keys(original.records), ...Object.keys(next.records)])) {
+    const old: State['records'][string] | undefined = original.records[wordId]
+    const current: State['records'][string] | undefined = next.records[wordId]
+    if (!current) {
+      operations.push({ type: 'deleteRecord', wordId })
+      continue
+    }
+    let previous: State['records'][string] | undefined = old
+    if (previous && (current.attempts < previous.attempts || current.remembered < previous.remembered ||
+      current.remembered - previous.remembered > current.attempts - previous.attempts)) {
+      operations.push({ type: 'deleteRecord', wordId })
+      previous = undefined
+    }
+    const attempts = current.attempts - (previous?.attempts ?? 0)
+    const remembered = current.remembered - (previous?.remembered ?? 0)
+    if (attempts) operations.push({ type: 'study', wordId, attempts, remembered })
+    for (const field of fields) {
+      if (previous && canonical(previous[field]) === canonical(current[field])) continue
+      const value = current[field]
+      if (value === undefined) {
+        if (previous && (field === 'notes' || field === 'mastery' || field === 'nextReview')) {
+          operations.push({ type: 'deleteRecordField', wordId, field })
+        }
+      } else {
+        operations.push({ type: 'recordField', wordId, field, value: jsonValue.parse(value) })
+      }
+    }
+  }
+  for (const key of new Set([...Object.keys(original.plans), ...Object.keys(next.plans)])) {
+    if (canonical(original.plans[key]) === canonical(next.plans[key])) continue
+    if (next.plans[key]) operations.push({ type: 'plan', key, value: jsonValue.parse(next.plans[key]) })
+    else operations.push({ type: 'deletePlan', key })
+  }
+  for (const date of original.studyDates) if (!next.studyDates.includes(date)) operations.push({ type: 'studyDate', date, present: false })
+  for (const date of next.studyDates) if (!original.studyDates.includes(date)) operations.push({ type: 'studyDate', date, present: true })
+  const originalWords = new Map(original.customWords.map(word => [word.id, word]))
+  const nextWords = new Map(next.customWords.map(word => [word.id, word]))
+  if (originalWords.size !== original.customWords.length || nextWords.size !== next.customWords.length) throw new Error('Duplicate custom word ID')
+  for (const [wordId] of originalWords) if (!nextWords.has(wordId)) operations.push({ type: 'deleteWord', wordId })
+  for (const [wordId, word] of nextWords) {
+    if (canonical(originalWords.get(wordId)) !== canonical(word)) operations.push({ type: 'word', wordId, value: jsonValue.parse(word) })
+  }
+  if (!operations.length) {
+    if (canonical(original) !== canonical(next)) throw new Error('Unsupported state change')
+    return []
+  }
+  const id = '00000000-0000-4000-8000-000000000001'
+  const replayed = replayOperations(id, original, [{
+    format: 'wordpocket-operation', version: 1, id, deviceId: id, baselineId: id, parents: [], operations
+  }]).state
+  if (canonical(replayed) !== canonical(next)) throw new Error('Unsupported state change')
+  return operations
 }
