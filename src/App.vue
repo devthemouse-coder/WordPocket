@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import AdSlot from './AdSlot.vue'
 import GoogleAccount from './GoogleAccount.vue'
-import { firebaseConfig, googleSubject } from './firebaseConfig'
+import { firebaseConfig, firebaseErrorCode, googleSubject } from './firebaseConfig'
 import type { FirebaseSession } from './firebaseAuth'
 import { firebaseActiveUidKey, readFirebaseActiveUid, writeFirebaseActiveUid } from './firebaseMode'
 import { loadCachedAccount, readModePreference, writeModePreference, type ModePreference } from './accountMode'
@@ -75,7 +75,10 @@ const firebaseBusy = ref(false)
 const firebaseApplying = ref(false)
 const firebaseModeChanged = ref(false)
 const firebaseMessage = ref<TranslationKey>()
+const firebaseErrorDetail = ref<string>()
 const firebaseConfigured = !!firebaseConfig(import.meta.env)
+const legacyDriveExpanded = ref(false)
+const legacyDriveVisited = ref(false)
 const FirebaseAccount = defineAsyncComponent(() => import('./FirebaseAccount.vue'))
 let firebaseTimer: number | undefined
 const preferenceError = ref(false)
@@ -175,7 +178,7 @@ async function commit(change: (next: State) => void): Promise<boolean> {
       accountData.value = await recordAccountState(accountSubject.value, accountData.value, next)
     } else await saveState(next)
     state.value = next
-    if (accountMode.value) scheduleSync()
+    if (accountMode.value && !firebaseConfigured) scheduleSync()
     if (firebaseMode.value) scheduleFirebaseSync()
     return true
   } catch (error) { console.error('Saving study data failed:', error); storageError.value = true; return false }
@@ -217,7 +220,7 @@ async function signedIn(service: GoogleAuthService) {
     localProfile.value = profile
     try { await saveLocalAccountProfile(profile); profileError.value = false; announceProfileChange() }
     catch (error) { console.error('Saving account profile failed:', error); profileError.value = true }
-    if (preferredMode.value === 'local' || firebaseMode.value) return
+    if (firebaseConfigured || preferredMode.value === 'local' || firebaseMode.value) return
     const cached = await loadCachedAccount(subject)
     if (cached && googleSignedIn.value && accountSubject.value === subject && preferredMode.value === 'account') {
       accountData.value = cached.account
@@ -240,7 +243,7 @@ function connected(service: GoogleAuthService) {
   googleService.value = service
   if (accountSubject.value !== service.driveSession().subject) return
   syncMessage.value = undefined
-  if (preferredMode.value === 'account' && !busy.value) void synchronize(!accountMode.value)
+  if (!firebaseConfigured && preferredMode.value === 'account' && !busy.value) void synchronize(!accountMode.value)
 }
 async function localMode(remember = true) {
   if (busy.value || syncBusy.value || firebaseBusy.value) return
@@ -384,6 +387,7 @@ async function runFirebaseSync(explicit: boolean, source?: 'local' | 'google-acc
   if (firebaseMode.value && firebaseUid.value !== session.identity.uid) { firebaseMessage.value = 'firebaseError'; return }
   firebaseBusy.value = true
   firebaseMessage.value = 'firebaseSyncPending'
+  firebaseErrorDetail.value = undefined
   let routeChanged = false
   let baselineConflict = false
   try {
@@ -461,7 +465,8 @@ async function runFirebaseSync(explicit: boolean, source?: 'local' | 'google-acc
     firebaseMessage.value = result.conflicts.length ? 'firebaseSyncConflict' : 'firebaseSyncDone'
     routeChanged = true
   } catch (error) {
-    console.error('Firebase synchronization failed:', error)
+    firebaseErrorDetail.value = firebaseErrorCode(error)
+    console.error('Firebase synchronization failed:', firebaseErrorDetail.value ?? (error instanceof Error ? error.name : 'unknown error'))
     firebaseMessage.value = baselineConflict || (error instanceof Error && error.name === 'FirebaseBaselineConflict') ? 'firebaseSyncConflict' : 'firebaseError'
   } finally { firebaseBusy.value = false }
   if (routeChanged) await applyRoute()
@@ -807,9 +812,9 @@ onMounted(async () => {
     window.addEventListener('popstate', applyRoute)
   } finally { initializing.value = false }
 })
-function online() { if (accountMode.value) scheduleSync(); if (firebaseMode.value) scheduleFirebaseSync() }
+function online() { if (accountMode.value && !firebaseConfigured) scheduleSync(); if (firebaseMode.value) scheduleFirebaseSync() }
 const syncInterval = window.setInterval(() => {
-  if (accountMode.value && navigator.onLine) void synchronize(false)
+  if (accountMode.value && !firebaseConfigured && navigator.onLine) void synchronize(false)
   if (firebaseMode.value && navigator.onLine) void runFirebaseSync(false)
 }, 60000)
 onMounted(() => { window.addEventListener('online', online); window.addEventListener('storage', profileStorageChanged) })
@@ -837,13 +842,29 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
       <p v-if="profileError" class="alert" role="alert">{{ t('profileStorageError') }}</p>
       <p v-if="accountRestoreFailed" class="alert" role="alert">{{ t('accountCacheUnavailable') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('accountProgressPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
-      <p v-if="firebaseMessage && firebaseMode" class="alert" role="status">{{ t(firebaseMessage) }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
+      <p v-if="firebaseMessage && firebaseMode" class="alert" role="status">{{ t(firebaseMessage) }}<template v-if="firebaseErrorDetail"> ({{ firebaseErrorDetail }})</template> <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <div v-show="page === 'account' && !loading && !vocabularyLoading && !storageError && !vocabularyError" class="narrow account-page">
         <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
-        <p class="alert" role="note">{{ t('syncExperimental') }}</p>
-        <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :profile="localProfile" :locked="busy || syncBusy || firebaseBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" @drive-disconnected="driveDisconnected" />
-        <FirebaseAccount v-if="firebaseConfigured" :language="state.settings.uiLanguage" :sync-available="true" :locked="busy || syncBusy || firebaseBusy || connectingDrive" @session="firebaseSessionChanged" @consent-changed="firebaseConsentChanged" @sync-requested="runFirebaseSync(true, $event)" />
-        <p v-if="firebaseMessage" role="status">{{ t(firebaseMessage) }}</p>
+        <FirebaseAccount v-if="firebaseConfigured" :language="state.settings.uiLanguage" :sync-available="true" :active="firebaseMode" :default-source="accountMode ? 'google-account' : 'local'" :locked="busy || syncBusy || firebaseBusy || connectingDrive" @session="firebaseSessionChanged" @consent-changed="firebaseConsentChanged" @sync-requested="runFirebaseSync(true, $event)" />
+        <p v-if="firebaseMessage" role="status">{{ t(firebaseMessage) }}<template v-if="firebaseErrorDetail"> ({{ firebaseErrorDetail }})</template></p>
+        <button v-if="firebaseMode" class="secondary" :disabled="busy || syncBusy || firebaseBusy || connectingDrive" @click="localMode()">{{ t('useLocalMode') }}</button>
+        <button v-if="firebaseConfigured" class="secondary" :aria-expanded="legacyDriveExpanded" @click="legacyDriveVisited = true; legacyDriveExpanded = !legacyDriveExpanded">{{ t('legacyDriveTools') }}</button>
+        <div v-show="!firebaseConfigured || legacyDriveExpanded">
+          <p class="alert" role="note">{{ t('syncExperimental') }}</p>
+          <GoogleAccount v-if="accountVisited && (!firebaseConfigured || legacyDriveVisited)" ref="googleAccount" :manual="firebaseConfigured" :language="state.settings.uiLanguage" :profile="localProfile" :locked="busy || syncBusy || firebaseBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" @drive-disconnected="driveDisconnected" />
+          <div class="card backup-panel">
+            <h2>{{ t('dataMode') }}</h2>
+            <p role="status" class="mode-status">{{ firebaseMode ? t('firebaseModeActive') : accountMode ? t('accountModeActive') : t('localModeActive') }}</p>
+            <p class="hint">{{ t('modeExplanation') }}</p>
+            <div class="mode-actions">
+              <button class="secondary" :aria-pressed="!accountMode && !firebaseMode" :disabled="busy || syncBusy || firebaseBusy || connectingDrive || (!firebaseMode && !accountMode && ((!googleSignedIn && !localProfile) || preferredMode === 'local'))" @click="localMode()">{{ t('useLocalMode') }}</button>
+              <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || firebaseBusy || connectingDrive || (!googleSignedIn && !localProfile) || accountMode" @click="useAccountMode">{{ t('useAccountMode') }}</button>
+            </div>
+            <button class="secondary" :disabled="syncBusy || connectingDrive || (!googleSignedIn && !localProfile) || !accountMode" @click="syncWithConnection(false)">{{ t('syncNow') }}</button>
+            <p v-if="syncMessage" role="status">{{ t(syncMessage) }}</p>
+            <p v-if="syncDetail" class="hint">{{ t('syncErrorDetails') }}: {{ syncDetail.label }}<template v-if="syncDetail.status"> · HTTP {{ syncDetail.status }}</template><template v-if="syncDetail.reason"> · {{ syncDetail.reason }}</template></p>
+          </div>
+        </div>
       </div>
       <div v-if="loading || vocabularyLoading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
@@ -864,7 +885,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <button class="secondary wide" @click="showReview">{{ t('review') }}</button>
             <button class="notebook-link wide" @click="go('notebook')">{{ t('notebookAction') }} →</button>
           </div>
-          <p class="privacy">✳ {{ t('privacy') }}</p>
+          <p class="privacy">✳ {{ t(firebaseConfigured ? 'privacyFirebase' : 'privacy') }}</p>
         </section>
         <section v-show="page === 'settings'" class="narrow">
           <span class="eyebrow">MAKE IT YOURS</span><h1>{{ t('setup') }}</h1><p class="muted">{{ t('setupDesc') }}</p>
@@ -885,18 +906,6 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
           </form>
         </section>
         <section v-show="page === 'account'" class="narrow account-page">
-          <div class="card backup-panel">
-            <h2>{{ t('dataMode') }}</h2>
-            <p role="status" class="mode-status">{{ firebaseMode ? t('firebaseModeActive') : accountMode ? t('accountModeActive') : t('localModeActive') }}</p>
-            <p class="hint">{{ t('modeExplanation') }}</p>
-            <div class="mode-actions">
-              <button class="secondary" :aria-pressed="!accountMode && !firebaseMode" :disabled="busy || syncBusy || firebaseBusy || connectingDrive || (!firebaseMode && !accountMode && ((!googleSignedIn && !localProfile) || preferredMode === 'local'))" @click="localMode()">{{ t('useLocalMode') }}</button>
-              <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || firebaseBusy || connectingDrive || (!googleSignedIn && !localProfile) || accountMode" @click="useAccountMode">{{ t('useAccountMode') }}</button>
-            </div>
-            <button class="secondary" :disabled="syncBusy || connectingDrive || (!googleSignedIn && !localProfile) || !accountMode" @click="syncWithConnection(false)">{{ t('syncNow') }}</button>
-            <p v-if="syncMessage" role="status">{{ t(syncMessage) }}</p>
-            <p v-if="syncDetail" class="hint">{{ t('syncErrorDetails') }}: {{ syncDetail.label }}<template v-if="syncDetail.status"> · HTTP {{ syncDetail.status }}</template><template v-if="syncDetail.reason"> · {{ syncDetail.reason }}</template></p>
-          </div>
           <div class="card backup-center">
             <div class="backup-heading"><div><span class="eyebrow">BACKUP &amp; RESTORE</span><h2>{{ t('backup') }}</h2><p class="hint">{{ t('backupIntro') }}</p></div><span class="backup-symbol" aria-hidden="true">↓</span></div>
             <p class="backup-warning">{{ t('backupPrivacy') }}</p>
@@ -1019,6 +1028,6 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
       </template>
     </main>
     <AdSlot />
-    <footer>{{ t('privacy') }}</footer>
+    <footer>{{ t(firebaseConfigured ? 'privacyFirebase' : 'privacy') }}</footer>
   </div>
 </template>

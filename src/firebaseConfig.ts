@@ -7,6 +7,11 @@ export interface FirebaseConfig {
   appId: string
 }
 
+export function firebaseErrorCode(reason: unknown): string | undefined {
+  if (typeof reason !== 'object' || reason === null || !('code' in reason) || typeof reason.code !== 'string') return undefined
+  return reason.code.length <= 64 && /^(?:auth\/)?[a-z0-9-]+$/.test(reason.code) ? reason.code : undefined
+}
+
 export function firebaseConfig(env: Record<string, string | boolean | undefined>): FirebaseConfig | undefined {
   if (env.VITE_FIREBASE_SYNC_ENABLED !== 'true') return undefined
   const { VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID } = env

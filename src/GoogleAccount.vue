@@ -5,7 +5,7 @@ import { translate, type TranslationKey } from './i18n'
 import type { LocalAccountProfile } from './storage'
 import type { UiLanguage } from './types'
 
-const props = defineProps<{ language: UiLanguage; locked?: boolean; profile?: LocalAccountProfile }>()
+const props = defineProps<{ language: UiLanguage; locked?: boolean; profile?: LocalAccountProfile; manual?: boolean }>()
 const emit = defineEmits<{ signedIn: [service: GoogleAuthService]; connected: [service: GoogleAuthService]; disconnected: []; expired: []; driveDisconnected: [] }>()
 const t = (key: TranslationKey) => translate(props.language, key)
 const element = ref<HTMLElement>()
@@ -35,7 +35,7 @@ async function prepare() {
     if (!mounted || currentGeneration !== generation || !element.value) return
     const next = new GoogleAuthService(import.meta.env.VITE_GOOGLE_CLIENT_ID, google)
     service.value = next
-    const automatic = shouldAutoSignIn(props.profile)
+    const automatic = !props.manual && shouldAutoSignIn(props.profile)
     next.renderLogin(element.value, () => {
       if (!mounted || currentGeneration !== generation) return
       clearTimeout(restoreTimer)
@@ -44,7 +44,7 @@ async function prepare() {
       setAutoSignIn(true)
       emit('signedIn', next)
       error.value = undefined
-      if (!next.hasDriveAccess()) {
+      if (!props.manual && !next.hasDriveAccess()) {
         if (navigator.userActivation?.isActive && !pending.value) void connect()
         else error.value = 'googleDriveActionRequired'
       }
