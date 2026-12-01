@@ -1,7 +1,6 @@
 import data from './data/words.json'
 import expanded from './data/expanded.json'
 import meanings from './data/meanings.json'
-import wikidata from './data/wikidata.json'
 import type { Difficulty, Language, StudyPurpose, Word } from './types'
 
 const original: Word[] = data.words.map(([language, term, reading, pronunciation, meaning, partOfSpeech, example, exampleTranslation, difficulty, topic], index) => ({
@@ -31,13 +30,35 @@ const legacy = [...original, ...additions].map(word => ({
 const categories: Record<string, string> = {
   Q1084: '명사', Q147276: '고유명사', Q63116: '수사', Q380057: '부사', Q83034: '감탄사', Q36224: '대명사'
 }
-const linked: Word[] = wikidata.words.map(row => ({
-  id: row.id, language: row.language as Language, term: row.term, reading: row.reading, pronunciation: '',
-  meaning: row.meaning, meaningLanguage: row.language === 'ko' ? 'en' : 'ko',
-  partOfSpeech: categories[row.category] ?? '', example: '', exampleTranslation: '',
-  difficulty: 'unspecified', topic: 'unclassified', source: wikidata.source,
-  sourceUrl: `https://www.wikidata.org/wiki/Lexeme:${row.sourceLexeme}`,
-  reviewStatus: wikidata.reviewStatus, sourceVerification: 'verified', version: wikidata.version,
-  speechLanguage: row.language === 'en' ? 'en-US' : row.language === 'ja' ? 'ja-JP' : 'ko-KR'
-}))
-export const words: Word[] = [...legacy, ...linked]
+interface LinkedRow {
+  id: string; language: Language; term: string; reading: string; meaning: string
+  meaningLanguage?: 'en' | 'ja' | 'ko'
+  category: string; sourceLexeme: string; targetLexeme: string
+}
+interface Collection {
+  source: string; reviewStatus: string; version: number; words: LinkedRow[]
+}
+export const words: Word[] = legacy
+
+export async function loadLanguage(language: Language): Promise<Word[]> {
+  const url = new URL(`data/wikidata-v2-${language}.json`, document.baseURI)
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Vocabulary request failed: ${response.status}`)
+  const collection: Collection = await response.json()
+  if (!Array.isArray(collection.words) || !collection.words.length ||
+    collection.words.some(row => row.language !== language || !/^wd-L\d+$/.test(row.id) ||
+      !/^L\d+$/.test(row.sourceLexeme) || row.id !== `wd-${row.sourceLexeme}` ||
+      !/^L\d+$/.test(row.targetLexeme) || !row.term || !row.meaning)) {
+    throw new Error('Invalid vocabulary collection')
+  }
+  return collection.words.map(row => ({
+    id: row.id, language: row.language, term: row.term, reading: row.reading, pronunciation: '',
+    meaning: row.meaning, meaningLanguage: row.meaningLanguage ?? (row.language === 'ko' ? 'en' : 'ko'),
+    partOfSpeech: categories[row.category] ?? '', example: '', exampleTranslation: '',
+    difficulty: 'unspecified', topic: 'unclassified', source: collection.source,
+    sourceUrl: `https://www.wikidata.org/wiki/Lexeme:${row.sourceLexeme}`,
+    translationSourceUrl: `https://www.wikidata.org/wiki/Lexeme:${row.targetLexeme}`,
+    reviewStatus: collection.reviewStatus, sourceVerification: 'verified', version: collection.version,
+    speechLanguage: row.language === 'en' ? 'en-US' : row.language === 'ja' ? 'ja-JP' : 'ko-KR'
+  }))
+}

@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest'
-import { words } from './data'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadLanguage, words } from './data'
 import { answer, createPlan, markFromNotebook, newState, planKey, streak } from './study'
+import koreanCollection from '../public/data/wikidata-v2-ko.json'
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('daily study', () => {
   it('assigns unique unstudied words first and reviews oldest words after they run out', () => {
@@ -39,14 +42,17 @@ describe('daily study', () => {
     answer(state, plan, true)
     expect(createPlan(state, words, '2026-01-06').assigned).toEqual(plan.assigned)
   })
-  it('assigns Korean words without mixing them into existing English plans', () => {
+  it('assigns Korean words without mixing them into existing English plans', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://example.test/' })
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => koreanCollection })))
+    const pool = [...words, ...await loadLanguage('ko')]
     const state = newState()
-    const english = createPlan(state, words, '2026-01-05')
+    const english = createPlan(state, pool, '2026-01-05')
     state.plans[planKey(english.date, english.language)] = english
     state.settings.language = 'ko'
-    const korean = createPlan(state, words, '2026-01-05')
+    const korean = createPlan(state, pool, '2026-01-05')
     expect(korean.assigned).toHaveLength(state.settings.dailyGoal)
-    expect(korean.assigned.every(id => words.find(word => word.id === id)?.language === 'ko')).toBe(true)
+    expect(korean.assigned.every(id => pool.find(word => word.id === id)?.language === 'ko')).toBe(true)
     expect(korean.assigned.some(id => english.assigned.includes(id))).toBe(false)
     answer(state, korean, true)
     expect(state.records[korean.completed[0]].attempts).toBe(1)

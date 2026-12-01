@@ -37,6 +37,7 @@ export interface Word {
   senses?: Sense[]
   sourceVerification?: 'unverified' | 'verified'
   sourceUrl?: string
+  translationSourceUrl?: string
   meaningLanguage?: UiLanguage
   examEvidence?: ExamEvidence[]
 }

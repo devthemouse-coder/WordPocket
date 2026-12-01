@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { words } from './data'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadLanguage, words } from './data'
+import type { Language } from './types'
+import english from '../public/data/wikidata-v2-en.json'
+import japanese from '../public/data/wikidata-v2-ja.json'
+import korean from '../public/data/wikidata-v2-ko.json'
+
+const collection = (language: Language) => ({ en: english, ja: japanese, ko: korean })[language]
+afterEach(() => vi.unstubAllGlobals())
 
 describe('word collection', () => {
   it('keeps existing word identifiers and provides distinct words for each purpose', () => {
@@ -14,15 +21,35 @@ describe('word collection', () => {
     }
     expect(words.find(word => word.id === 'seed-6')?.additionalMeanings).toContain('예약하다 (동사)')
   })
-  it('uses stable source identifiers for the new language collections', () => {
+  it('uses stable source identifiers for the separate language collections', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://example.test/WordPocket/' })
+    const fetcher = vi.fn(async (url: URL) => {
+      const language = url.pathname.match(/wikidata-v2-(en|ja|ko)\.json$/)?.[1] as Language
+      return { ok: true, json: async () => collection(language) }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const loaded = []
     for (const language of ['en', 'ja', 'ko'] as const) {
-      const entries = words.filter(word => word.language === language && word.id.startsWith('wd-'))
+      const entries = await loadLanguage(language)
+      loaded.push(...entries)
       expect(entries.length).toBeGreaterThanOrEqual(150)
       expect(new Set(entries.map(word => word.id)).size).toBe(entries.length)
       expect(entries.every(word => word.reviewStatus === 'unreviewed' && word.difficulty === 'unspecified')).toBe(true)
       expect(entries.every(word => word.sourceUrl?.endsWith(word.id.slice(3)))).toBe(true)
+      expect(entries.every(word => word.translationSourceUrl)).toBe(true)
     }
-    expect(new Set(words.map(word => word.id)).size).toBe(words.length)
-    expect(words.filter(word => word.language === 'ko').every(word => word.meaningLanguage === 'en')).toBe(true)
+    const all = [...words, ...loaded]
+    expect(new Set(all.map(word => word.id)).size).toBe(all.length)
+    expect(loaded.filter(word => word.language === 'ko').every(word => word.meaningLanguage === 'en')).toBe(true)
+    expect(fetcher.mock.calls.map(call => call[0].pathname)).toEqual([
+      '/WordPocket/data/wikidata-v2-en.json', '/WordPocket/data/wikidata-v2-ja.json', '/WordPocket/data/wikidata-v2-ko.json'
+    ])
+  })
+  it('reports missing or mismatched collections instead of returning partial data', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://example.test/' })
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })))
+    await expect(loadLanguage('en')).rejects.toThrow('404')
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => collection('ja') })))
+    await expect(loadLanguage('en')).rejects.toThrow('Invalid vocabulary collection')
   })
 })

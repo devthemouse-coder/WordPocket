@@ -6,14 +6,14 @@ import { loadCachedAccount, readModePreference, writeModePreference, type ModePr
 import { autoSignInEnabled, type GoogleAuthService } from './googleAuth'
 import { DriveError } from './googleDrive'
 import { exportBackup, parseBackup } from './backup'
-import { words as seedWords } from './data'
+import { loadLanguage, words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
 import { hasRestorePoint, loadAccount, loadLocalAccountProfile, loadState, restoreState, saveAccount, saveLocalAccountProfile, saveState, undoRestore, type AccountData, type LocalAccountProfile } from './storage'
 import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from './syncEvents'
 import { recordAccountState, syncAccount, SyncStageError } from './syncService'
 import { parseRoute, routeHash, type Page, type Purpose, type Route, type WordFilter } from './navigation'
 import { answer, createPlan, localDate, markFromNotebook, newState, planKey, streak } from './study'
-import { matchesWordFilter } from './wordbook'
+import { matchesWordFilter, matchesWordSearch } from './wordbook'
 import type { Difficulty, Language, PersonalNotes, Settings, State, Word } from './types'
 
 const state = ref<State>(newState())
@@ -32,6 +32,14 @@ const spacing = ref<'compact' | 'relaxed'>('compact')
 const shuffled = ref(false)
 const shuffleRanks = ref<Record<string, number>>({})
 const loading = ref(true)
+const vocabularyLoading = ref(false)
+const vocabularyError = ref(false)
+const vocabulary = ref<Partial<Record<Language, Word[]>>>({})
+const vocabularyRequests: Partial<Record<Language, Promise<void>>> = {}
+let routeRequest = 0
+const search = ref('')
+const wordLimit = ref(80)
+const notebookLimit = ref(80)
 const storageError = ref(false)
 const busy = ref(false)
 const speechError = ref(false)
@@ -74,13 +82,14 @@ const date = ref(localDate())
 const t = (key: TranslationKey) => translate(state.value.settings.uiLanguage, key)
 const languageLabel = (language: Language) => language === 'en' ? 'ENGLISH' : language === 'ja' ? '日本語' : '한국어'
 const wikidataSourceUrl = (word: Word) => /^https:\/\/www\.wikidata\.org\/wiki\/Lexeme:L\d+$/.test(word.sourceUrl ?? '') ? word.sourceUrl : undefined
-const allWords = computed(() => [...seedWords, ...state.value.customWords])
+const translationSourceUrl = (word: Word) => /^https:\/\/www\.wikidata\.org\/wiki\/Lexeme:L\d+$/.test(word.translationSourceUrl ?? '') ? word.translationSourceUrl : undefined
+const allWords = computed(() => [...seedWords, ...Object.values(vocabulary.value).flat(), ...state.value.customWords])
 const key = computed(() => planKey(date.value, state.value.settings.language))
 const plan = computed(() => state.value.plans[key.value])
 const preview = computed(() => plan.value ?? createPlan(state.value, allWords.value, date.value))
 const current = computed(() => allWords.value.find(w => w.id === plan.value?.queue[0]))
 const listedWords = computed(() => allWords.value.filter(w => w.language === state.value.settings.language &&
-  matchesWordFilter(filter.value, state.value.records[w.id])))
+  matchesWordFilter(filter.value, state.value.records[w.id]) && matchesWordSearch(w, search.value)))
 const notebookWords = computed(() => {
   const result = allWords.value.filter(w => w.language === notebookLanguage.value &&
     (purpose.value === 'all' || w.purposes?.includes(purpose.value)) &&
@@ -90,6 +99,18 @@ const notebookWords = computed(() => {
 })
 const topics = ['food', 'school', 'people', 'feelings', 'daily', 'nature'] as const
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+async function ensureVocabulary(language: Language): Promise<void> {
+  if (vocabulary.value[language]) return
+  if (!vocabularyRequests[language]) {
+    vocabularyRequests[language] = loadLanguage(language).then(entries => {
+      vocabulary.value = { ...vocabulary.value, [language]: entries }
+    }).finally(() => { delete vocabularyRequests[language] })
+  }
+  await vocabularyRequests[language]
+}
+watch([search, filter, () => state.value.settings.language], () => { wordLimit.value = 80 })
+watch([purpose, notebookLanguage, notebookDifficulty, notebookTopic, shuffled], () => { notebookLimit.value = 80 })
+watch(() => state.value.settings.language, () => { if (!loading.value) void applyRoute() })
 
 async function load() {
   loading.value = true
@@ -342,8 +363,25 @@ async function importEvents() {
   finally { syncBusy.value = false }
 }
 async function applyRoute() {
+  const request = ++routeRequest
   const hash = location.hash
   const route = parseRoute(location.hash)
+  vocabularyLoading.value = true
+  vocabularyError.value = false
+  try {
+    await ensureVocabulary(state.value.settings.language)
+    if (route.page === 'notebook') await ensureVocabulary(route.language ?? state.value.settings.language)
+    if (route.page === 'detail' && !allWords.value.some(word => word.id === route.id)) {
+      await Promise.all((['en', 'ja', 'ko'] as const).map(ensureVocabulary))
+    }
+  } catch (error) {
+    console.error('Loading vocabulary failed:', error)
+    if (request === routeRequest) vocabularyError.value = true
+    return
+  } finally {
+    if (request === routeRequest) vocabularyLoading.value = false
+  }
+  if (request !== routeRequest || location.hash !== hash) return
   date.value = localDate()
   notice.value = false
   speechError.value = false
@@ -599,9 +637,12 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
       <p v-if="preferenceError" class="alert" role="alert">{{ t('modePreferenceError') }}</p>
       <p v-if="profileError" class="alert" role="alert">{{ t('profileStorageError') }}</p>
       <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('accountProgressPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
-      <div v-if="loading" class="message">{{ t('loading') }}</div>
+      <div v-if="loading || vocabularyLoading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
         {{ t('storageError') }} <button class="text-button" @click="load">{{ t('retry') }}</button>
+      </div>
+      <div v-else-if="vocabularyError" class="alert" role="alert">
+        {{ t('vocabularyError') }} <button class="text-button" @click="applyRoute">{{ t('retry') }}</button>
       </div>
       <template v-else>
         <section v-if="page === 'home'" class="home">
@@ -699,8 +740,11 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
         </section>
         <section v-else-if="page === 'words'" class="narrow">
           <span class="eyebrow">MY WORDS</span><h1>{{ t('words') }}</h1><p v-if="state.settings.language === 'ko'" class="hint">{{ t('koreanMeaningNote') }}</p>
+          <label class="word-search">{{ t('searchWords') }}<input v-model="search" type="search" :placeholder="t('searchHint')"></label>
           <div class="filters"><button :class="{ selected: filter === 'all' }" @click="setFilter('all')">{{ t('allWords') }}</button><button :class="{ selected: filter === 'unstudied' }" @click="setFilter('unstudied')">{{ t('unstudiedOnly') }}</button><button :class="{ selected: filter === 'favorite' }" @click="setFilter('favorite')">{{ t('favorites') }}</button><button :class="{ selected: filter === 'studied' }" @click="setFilter('studied')">{{ t('studied') }}</button></div>
-          <div class="word-list card"><p v-if="!listedWords.length" class="muted">{{ t('empty') }}</p><button v-for="word in listedWords" :key="word.id" class="word-row" @click="openDetail(word)"><span><strong :lang="word.language">{{ word.term }}</strong><small><template v-if="word.reading || word.pronunciation">{{ word.reading || word.pronunciation }} · </template>{{ word.meaning }}</small></span><span>{{ state.records[word.id]?.favorite ? '★' : '' }} ›</span></button></div>
+          <p class="hint" role="status">{{ t('notebookCount') }} {{ listedWords.length }}</p>
+          <div class="word-list card"><p v-if="!listedWords.length" class="muted">{{ t('empty') }}</p><button v-for="word in listedWords.slice(0, wordLimit)" :key="word.id" class="word-row" @click="openDetail(word)"><span><strong :lang="word.language">{{ word.term }}</strong><small><template v-if="word.reading || word.pronunciation">{{ word.reading || word.pronunciation }} · </template>{{ word.meaning }}</small></span><span>{{ state.records[word.id]?.favorite ? '★' : '' }} ›</span></button></div>
+          <button v-if="listedWords.length > wordLimit" class="secondary more-words" @click="wordLimit += 80">{{ t('showMore') }}</button>
         </section>
         <section v-else-if="page === 'notebook'" class="notebook">
           <span class="eyebrow">POCKET NOTEBOOK</span><h1>{{ t('notebook') }}</h1><p class="muted">{{ t('notebookIntro') }}</p>
@@ -722,13 +766,14 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <div class="notebook-heading"><strong>{{ languageLabel(notebookLanguage) }}</strong><span>{{ t('notebookCount') }} {{ notebookWords.length }}</span></div>
             <p v-if="!notebookWords.length" class="muted">{{ t('empty') }}</p>
             <div v-else class="notebook-grid" :data-size="notebookSize" :data-spacing="spacing">
-              <div v-for="word in notebookWords" :key="word.id" class="notebook-entry">
+              <div v-for="word in notebookWords.slice(0, notebookLimit)" :key="word.id" class="notebook-entry">
                 <button class="notebook-word" :aria-label="`${word.term}: ${t('detail')}`" @click="openDetail(word)">
                   <span v-if="displayMode !== 'meaning'"><strong :lang="word.language">{{ word.term }}</strong><small v-if="word.reading">{{ word.reading }}</small></span>
                   <span v-if="displayMode !== 'word'">{{ word.meaning }}</span>
                 </button>
                 <div class="quick-marks"><button :aria-label="`${word.term}: ${t('markKnown')}`" :aria-pressed="state.records[word.id]?.mastery === 'known'" :disabled="busy" @click="markNotebook(word, true)">✓</button><button :aria-label="`${word.term}: ${t('markAgain')}`" :aria-pressed="state.records[word.id]?.mastery === 'again'" :disabled="busy" @click="markNotebook(word, false)">↻</button></div>
               </div>
+              <button v-if="notebookWords.length > notebookLimit" class="secondary more-words" @click="notebookLimit += 80">{{ t('showMore') }}</button>
             </div>
           </div>
         </section>
@@ -755,7 +800,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <div v-if="selected.example" class="example"><strong>{{ t('example') }}</strong><p>{{ selected.example }}</p><p class="muted">{{ selected.exampleTranslation }}</p></div>
             <p>{{ state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('attempts') }} {{ state.records[selected.id]?.attempts || 0 }}</p>
             <p>{{ t('status') }}: {{ state.records[selected.id]?.mastery === 'known' ? t('known') : state.records[selected.id]?.mastery === 'again' ? t('needsReview') : state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('nextReview') }}: {{ state.records[selected.id]?.nextReview || t('notScheduled') }}</p>
-            <p class="hint">{{ wikidataSourceUrl(selected) ? t('wikidataNote') : t('disclaimer') }} <br><a v-if="wikidataSourceUrl(selected)" :href="wikidataSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ selected.source }}</a><template v-else>{{ selected.source }}</template> · {{ selected.sourceVerification === 'verified' ? t('sourceVerified') : t('sourceUnverified') }} · {{ selected.reviewStatus }} · v{{ selected.version }}</p>
+            <p class="hint">{{ wikidataSourceUrl(selected) ? t('wikidataNote') : t('disclaimer') }} <br><a v-if="wikidataSourceUrl(selected)" :href="wikidataSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ selected.source }}</a><template v-else>{{ selected.source }}</template> · <a v-if="translationSourceUrl(selected)" :href="translationSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ t('translationSource') }}</a><template v-if="translationSourceUrl(selected)"> · </template>{{ selected.sourceVerification === 'verified' ? t('sourceVerified') : t('sourceUnverified') }} · {{ selected.reviewStatus }} · v{{ selected.version }}</p>
             <form class="notes-form" @submit.prevent="saveNotes(selected)">
               <h2>{{ t('myNotes') }}</h2><p class="hint">{{ t('notesIntro') }}</p>
               <label>{{ t('noteMeanings') }}<textarea v-model="noteDraft.meanings" rows="2" @input="notesSaved = false"></textarea></label>

@@ -1,11 +1,12 @@
 const BASE = new URL(self.registration.scope)
 const PREFIX = `wordpocket-${encodeURIComponent(BASE.pathname)}-`
-const CACHE = `${PREFIX}v4`
+const CACHE = `${PREFIX}v5`
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE)
     const index = new URL('index.html', BASE).href
-    await cache.addAll([BASE.href, index, new URL('manifest.webmanifest', BASE).href, new URL('icon.svg', BASE).href])
+    await cache.addAll([BASE.href, index, new URL('manifest.webmanifest', BASE).href, new URL('icon.svg', BASE).href,
+      ...['en', 'ja', 'ko'].map(language => new URL(`data/wikidata-v2-${language}.json`, BASE).href)])
     const html = await (await cache.match(index)).text()
     const assets = [...html.matchAll(/(?:src|href)="(\.?\/assets\/[^"]+)"/g)].map(match => new URL(match[1], BASE).href)
     await cache.addAll(assets)
