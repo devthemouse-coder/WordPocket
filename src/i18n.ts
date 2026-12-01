@@ -73,7 +73,13 @@ const ko = {
   backupRestoreTitle: '백업 파일로 복원', backupRestoreDesc: '파일을 확인한 후 복원을 눌러 주세요. 현재 로컬 데이터가 교체됩니다.',
   backupDownloaded: '백업 다운로드를 시작했습니다.', checkingBackup: '백업 파일을 확인하는 중…',
   backupReady: '복원할 수 있는 파일입니다', backupRecords: '단어 기록', backupDays: '학습일',
-  clearBackup: '선택 취소', eventTools: '이벤트 기록 도구'
+  clearBackup: '선택 취소', eventTools: '이벤트 기록 도구',
+  firebaseTitle: 'Firebase 계정과 동기화', firebasePrivacy: '동의하면 설정, 학습 기록, 계획 및 개인 단어가 Firebase에 저장됩니다. 암호화되지 않은 데이터이며 동의는 이 기기에서 철회할 수 있습니다.',
+  firebaseLogin: 'Google로 로그인', firebaseLogout: '계정 연결 해제', firebaseEnable: '클라우드 동기화 동의', firebaseDisable: '이 기기의 동기화 해제',
+  firebaseDelete: '클라우드 데이터 삭제', firebaseDeleteConfirm: 'Firebase에 저장된 학습 데이터를 삭제하고 동기화를 중지합니다. 로컬 데이터와 Drive 데이터는 삭제하지 않습니다. 계속할까요?',
+  firebaseOff: '동기화 동의 없음', firebaseOn: '이 기기에서 동기화에 동의함', firebaseNoAccount: '로그인하지 않았습니다.',
+  firebaseUnavailable: 'Firebase 동기화 기능을 사용할 수 없습니다.', firebaseError: 'Firebase 작업에 실패했습니다. 로컬 데이터는 보존됩니다. 연결과 권한을 확인하세요.',
+  firebasePending: '동기화 준비 중입니다. 로그인이나 동의만으로 데이터가 전송되지는 않습니다.'
 }
 type Key = keyof typeof ko
 const en: Record<Key, string> = {
@@ -148,7 +154,13 @@ const en: Record<Key, string> = {
   backupRestoreTitle: 'Restore a backup', backupRestoreDesc: 'Check the file before restoring. This replaces the current local data.',
   backupDownloaded: 'Backup download started.', checkingBackup: 'Checking backup…',
   backupReady: 'Ready to restore', backupRecords: 'Word records', backupDays: 'Study days',
-  clearBackup: 'Clear selection', eventTools: 'Event history tools'
+  clearBackup: 'Clear selection', eventTools: 'Event history tools',
+  firebaseTitle: 'Firebase account and sync', firebasePrivacy: 'With your consent, settings, study records, plans and personal words are stored in Firebase. Data is not encrypted; you can withdraw consent on this device.',
+  firebaseLogin: 'Sign in with Google', firebaseLogout: 'Disconnect account', firebaseEnable: 'Consent to cloud sync', firebaseDisable: 'Disable sync on this device',
+  firebaseDelete: 'Delete cloud data', firebaseDeleteConfirm: 'Delete study data in Firebase and stop syncing? Local and Drive data will not be deleted.',
+  firebaseOff: 'Sync not authorized', firebaseOn: 'Sync authorized on this device', firebaseNoAccount: 'Not signed in.',
+  firebaseUnavailable: 'Firebase sync is unavailable.', firebaseError: 'Firebase operation failed. Local data is preserved. Check connectivity and permissions.',
+  firebasePending: 'Sync is being prepared. Signing in or consenting alone does not transmit data.'
 }
 const ja: Record<Key, string> = {
   tagline: '毎日少しずつ、ポケットの単語帳', home: 'ホーム', settings: '学習設定', words: '単語帳', today: '今日の学習',
@@ -221,7 +233,13 @@ const ja: Record<Key, string> = {
   backupRestoreTitle: 'バックアップから復元', backupRestoreDesc: 'ファイルを確認してから復元してください。現在のローカルデータは置き換えられます。',
   backupDownloaded: 'バックアップのダウンロードを開始しました。', checkingBackup: 'バックアップを確認中…',
   backupReady: '復元できるファイルです', backupRecords: '単語記録', backupDays: '学習日',
-  clearBackup: '選択解除', eventTools: 'イベント履歴ツール'
+  clearBackup: '選択解除', eventTools: 'イベント履歴ツール',
+  firebaseTitle: 'Firebase アカウントと同期', firebasePrivacy: '同意すると設定、学習記録、計画、個人単語が Firebase に保存されます。データは暗号化されず、この端末で同意を撤回できます。',
+  firebaseLogin: 'Google でログイン', firebaseLogout: 'アカウントの接続解除', firebaseEnable: 'クラウド同期に同意', firebaseDisable: 'この端末の同期を解除',
+  firebaseDelete: 'クラウドデータを削除', firebaseDeleteConfirm: 'Firebase の学習データを削除し同期を停止します。端末と Drive のデータは削除されません。続行しますか？',
+  firebaseOff: '同期への同意なし', firebaseOn: 'この端末で同期に同意済み', firebaseNoAccount: 'ログインしていません。',
+  firebaseUnavailable: 'Firebase 同期を利用できません。', firebaseError: 'Firebase の操作に失敗しました。端末のデータは保持されます。接続と権限を確認してください。',
+  firebasePending: '同期を準備中です。ログインや同意だけではデータは送信されません。'
 }
 export function translate(language: UiLanguage, key: Key): string { return ({ ko, en, ja })[language][key] }
 export type TranslationKey = Key
