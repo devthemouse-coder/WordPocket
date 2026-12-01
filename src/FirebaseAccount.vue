@@ -174,6 +174,6 @@ async function deleteCloud() {
         <button class="secondary" :disabled="pending || locked" @click="logout">{{ t('firebaseLogout') }}</button>
       </template>
     </template>
-    <p v-if="error" class="alert" role="alert">{{ t('firebaseError') }}<template v-if="errorCode"> ({{ errorCode }})</template><template v-if="errorHelp"> {{ t(errorHelp) }}</template></p>
+    <p v-if="error" class="alert" role="alert">{{ t('firebaseError') }}<template v-if="errorCode"> ({{ errorCode }})</template><template v-if="errorHelp"> · {{ t(errorHelp) }}</template></p>
   </section>
 </template>
