@@ -2,6 +2,7 @@ import type { State } from './types'
 import { z } from 'zod'
 import { eventState, exportArchive, findHeads, parseArchive, type SyncEvent } from './syncEvents'
 import { exportBackup, parseBackup } from './backup'
+import { operationsBetween, replayOperations, sameOperationState, unionOperations, type OperationEvent } from './oplog'
 
 const DB = 'wordpocket'
 function openDb(): Promise<IDBDatabase> {
@@ -314,6 +315,147 @@ export async function prepareFirebaseMigration(
                 id: crypto.randomUUID(), uid, googleSubject, source, backup, archive, sourceRevision, heads
               }
               store.add(result, pendingKey)
+            } catch (reason) { failure = reason; tx.abort() }
+          }
+        } catch (reason) { failure = reason; tx.abort() }
+      }
+      tx.oncomplete = () => resolve(result)
+      tx.onerror = () => reject(failure ?? tx.error)
+      tx.onabort = () => reject(failure ?? tx.error)
+    })
+  } finally { db.close() }
+}
+
+export interface FirebaseLocalData {
+  revision: string
+  baselineId: string
+  baseline: string
+  state: State
+  events: OperationEvent[]
+  applied: string[]
+}
+
+function firebaseLocalKey(uid: string): string {
+  firebaseConsentKey(uid)
+  return `firebaseLocal:${uid}`
+}
+
+function validateFirebaseLocal(value: FirebaseLocalData): FirebaseLocalData {
+  z.string().uuid().parse(value.revision)
+  z.string().uuid().parse(value.baselineId)
+  const baseline = parseBackup(value.baseline)
+  const events = unionOperations(value.events)
+  const byId = new Map(events.map(event => [event.id, event]))
+  const included = new Set<string>()
+  const include = (id: string): void => {
+    if (included.has(id)) return
+    const event = byId.get(id)
+    if (!event) throw new Error('Applied operation not found')
+    included.add(id)
+    for (const parent of event.parents) include(parent)
+  }
+  if (new Set(value.applied).size !== value.applied.length) throw new Error('Duplicate applied operation')
+  for (const id of value.applied) include(id)
+  const selected = events.filter(event => included.has(event.id))
+  const replayed = replayOperations(value.baselineId, baseline, selected)
+  if (!replayed.state || !sameOperationState(replayed.state, value.state)) throw new Error('Local Firebase state does not match history')
+  return { ...value, events, state: parseBackup(exportBackup(value.state)) }
+}
+
+export async function loadFirebaseLocal(uid: string): Promise<FirebaseLocalData | undefined> {
+  const key = firebaseLocalKey(uid)
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readonly')
+      const request = tx.objectStore('app').get(key)
+      request.onsuccess = () => {
+        try { resolve(request.result === undefined ? undefined : validateFirebaseLocal(request.result as FirebaseLocalData)) }
+        catch (reason) { reject(reason) }
+      }
+      request.onerror = () => reject(request.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally { db.close() }
+}
+
+export async function startFirebaseLocal(uid: string, subject: string, migrationId: string): Promise<FirebaseLocalData> {
+  const key = firebaseLocalKey(uid)
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readwrite')
+      const store = tx.objectStore('app')
+      let result: FirebaseLocalData
+      let failure: unknown
+      const existing = store.get(key)
+      existing.onsuccess = () => {
+        try {
+          if (existing.result !== undefined) throw new Error('Firebase local history already exists')
+          const pending = store.get(`firebaseMigration:${uid}`)
+          pending.onsuccess = () => {
+            try {
+              const migration = validateMigration(pending.result)
+              if (migration.id !== migrationId || migration.uid !== uid || migration.googleSubject !== subject) throw new Error('Migration identity mismatch')
+              if (migration.heads.length > 1) throw new Error('Account history has unresolved conflicts')
+              const source = store.get(migration.source === 'local' ? 'state' : accountKey(subject))
+              source.onsuccess = () => {
+                try {
+                  const baseline = parseBackup(migration.backup)
+                  if (migration.source === 'local') {
+                    if (source.result !== undefined && !sameOperationState(source.result as State, baseline)) throw new Error('Migration source changed')
+                  } else {
+                    const account = source.result as AccountData | undefined
+                    if (!account || account.revision !== migration.sourceRevision || account.head !== migration.heads[0]) throw new Error('Migration source changed')
+                  }
+                  result = { revision: crypto.randomUUID(), baselineId: migration.id, baseline: migration.backup, state: baseline, events: [], applied: [] }
+                  store.add(result, key)
+                } catch (reason) { failure = reason; tx.abort() }
+              }
+            } catch (reason) { failure = reason; tx.abort() }
+          }
+        } catch (reason) { failure = reason; tx.abort() }
+      }
+      tx.oncomplete = () => resolve(result)
+      tx.onerror = () => reject(failure ?? tx.error)
+      tx.onabort = () => reject(failure ?? tx.error)
+    })
+  } finally { db.close() }
+}
+
+export async function recordFirebaseState(uid: string, expectedRevision: string, next: State): Promise<FirebaseLocalData> {
+  const key = firebaseLocalKey(uid)
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readwrite')
+      const store = tx.objectStore('app')
+      let result: FirebaseLocalData
+      let failure: unknown
+      const request = store.get(key)
+      request.onsuccess = () => {
+        try {
+          if (!request.result) throw new Error('Firebase local history unavailable')
+          const current = validateFirebaseLocal(request.result as FirebaseLocalData)
+          if (current.revision !== expectedRevision) throw new Error('Firebase local data changed in another tab')
+          const operations = operationsBetween(current.state, next)
+          if (!operations.length) { result = current; return }
+          const device = store.get('syncDeviceId')
+          device.onsuccess = () => {
+            try {
+              const deviceId = device.result ?? crypto.randomUUID()
+              z.string().uuid().parse(deviceId)
+              if (!device.result) store.put(deviceId, 'syncDeviceId')
+              const event: OperationEvent = {
+                format: 'wordpocket-operation', version: 1, id: crypto.randomUUID(), deviceId,
+                baselineId: current.baselineId, parents: current.applied, operations
+              }
+              result = {
+                ...current, revision: crypto.randomUUID(), state: parseBackup(exportBackup(next)),
+                events: unionOperations(current.events, [event]), applied: [event.id]
+              }
+              validateFirebaseLocal(result)
+              store.put(result, key)
             } catch (reason) { failure = reason; tx.abort() }
           }
         } catch (reason) { failure = reason; tx.abort() }

@@ -51,6 +51,10 @@ function canonical(value: unknown): string {
   return JSON.stringify(normalize(value))
 }
 
+export function sameOperationState(left: State, right: State): boolean {
+  return canonical(left) === canonical(right)
+}
+
 export function unionOperations(...lists: readonly (readonly OperationEvent[])[]): OperationEvent[] {
   const result = new Map<string, OperationEvent>()
   for (const list of lists) for (const candidate of list) {
