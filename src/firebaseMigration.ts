@@ -16,7 +16,9 @@ export async function authorizeFirebaseSync(identity: FirebaseIdentity, current:
   if (!after || after.uid !== identity.uid || after.googleSubject !== identity.googleSubject) throw new Error('Firebase account changed')
 }
 
-export async function enableFirebaseCloud(db: Firestore, identity: FirebaseIdentity, current: CurrentIdentity): Promise<string> {
+export async function enableFirebaseCloud(
+  db: Firestore, identity: FirebaseIdentity, current: CurrentIdentity, allowReenable = false
+): Promise<string> {
   await authorizeFirebaseSync(identity, current)
   const control = doc(db, 'users', identity.uid)
   const snapshot = await getDocFromServer(control)
@@ -24,6 +26,7 @@ export async function enableFirebaseCloud(db: Firestore, identity: FirebaseIdent
     const generation = z.string().uuid().parse(snapshot.data().generation)
     return generation
   }
+  if (snapshot.exists() && !allowReenable) throw new Error('Cloud sync was disabled; renewed consent is required')
   for (const name of ['events', 'chunks']) {
     const page = await getDocsFromServer(query(collection(db, 'users', identity.uid, name), limit(1)))
     if (!page.empty) throw new Error('Cloud deletion is incomplete')
@@ -33,10 +36,18 @@ export async function enableFirebaseCloud(db: Firestore, identity: FirebaseIdent
     const before = await transaction.get(control)
     await authorizeFirebaseSync(identity, current)
     if (before.exists() && before.data().enabled === true) return z.string().uuid().parse(before.data().generation)
+    if (before.exists() && !allowReenable) throw new Error('Cloud sync was disabled; renewed consent is required')
     const generation = crypto.randomUUID()
     transaction.set(control, { enabled: true, generation })
     return generation
   })
+}
+
+export async function activeFirebaseGeneration(db: Firestore, identity: FirebaseIdentity, current: CurrentIdentity): Promise<string> {
+  await authorizeFirebaseSync(identity, current)
+  const control = await getDocFromServer(doc(db, 'users', identity.uid))
+  if (!control.exists() || control.data().enabled !== true) throw new Error('Cloud sync is disabled')
+  return z.string().uuid().parse(control.data().generation)
 }
 
 function base64(bytes: Uint8Array): string {

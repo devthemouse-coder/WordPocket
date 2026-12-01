@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import AdSlot from './AdSlot.vue'
 import GoogleAccount from './GoogleAccount.vue'
+import { firebaseConfig, googleSubject } from './firebaseConfig'
+import type { FirebaseSession } from './firebaseAuth'
+import { firebaseActiveUidKey, readFirebaseActiveUid, writeFirebaseActiveUid } from './firebaseMode'
 import { loadCachedAccount, readModePreference, writeModePreference, type ModePreference } from './accountMode'
 import { autoSignInEnabled, type GoogleAuthService } from './googleAuth'
 import { DriveError } from './googleDrive'
 import { backupFilename, exportBackup, parseBackup } from './backup'
 import { loadLanguage, words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
-import { hasRestorePoint, loadAccount, loadLocalAccountProfile, loadState, restoreState, saveAccount, saveLocalAccountProfile, saveState, undoRestore, type AccountData, type LocalAccountProfile } from './storage'
+import { adoptFirebaseRemote, applyFirebaseRemote, archiveFirebaseMigration, FirebaseMigrationSourceChanged, hasRestorePoint, loadAccount, loadFirebaseLocal, loadFirebaseMigration, loadLocalAccountProfile, loadState, prepareFirebaseMigration, recordFirebaseState, restoreState, saveAccount, saveLocalAccountProfile, saveState, startFirebaseLocal, undoRestore, type AccountData, type FirebaseLocalData, type LocalAccountProfile } from './storage'
 import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from './syncEvents'
 import { recordAccountState, syncAccount, SyncStageError } from './syncService'
 import { parseRoute, routeHash, type Page, type Purpose, type Route, type WordFilter } from './navigation'
@@ -64,6 +67,17 @@ const connectingDrive = ref(false)
 const accountSubject = ref<string>()
 const accountData = ref<AccountData>()
 const accountMode = ref(false)
+const firebaseMode = ref(false)
+const firebaseUid = ref<string>()
+const firebaseData = shallowRef<FirebaseLocalData>()
+const firebaseSession = shallowRef<FirebaseSession>()
+const firebaseBusy = ref(false)
+const firebaseApplying = ref(false)
+const firebaseModeChanged = ref(false)
+const firebaseMessage = ref<TranslationKey>()
+const firebaseConfigured = !!firebaseConfig(import.meta.env)
+const FirebaseAccount = defineAsyncComponent(() => import('./FirebaseAccount.vue'))
+let firebaseTimer: number | undefined
 const preferenceError = ref(false)
 const preferredMode = ref<ModePreference>('account')
 try { preferredMode.value = readModePreference() ?? 'account' }
@@ -118,7 +132,13 @@ async function load() {
   loading.value = true
   try {
     let stored: State | undefined
-    if (accountMode.value) {
+    if (firebaseMode.value) {
+      if (!firebaseUid.value) throw new Error('Firebase identity unavailable')
+      const cached = await loadFirebaseLocal(firebaseUid.value)
+      if (!cached) throw new Error('Firebase history unavailable')
+      firebaseData.value = cached
+      stored = cached.state
+    } else if (accountMode.value) {
       if (!accountSubject.value) throw new Error('Account identity unavailable')
       const account = await loadAccount(accountSubject.value)
       const head = account?.events.find(event => event.id === account.head)
@@ -131,23 +151,32 @@ async function load() {
       state.value = stored
     }
     draft.value = { ...newState().settings, ...state.value.settings }
-    restorePoint.value = !accountMode.value && await hasRestorePoint()
+    restorePoint.value = !accountMode.value && !firebaseMode.value && await hasRestorePoint()
     storageError.value = false
   } catch (error) { console.error('Loading study data failed:', error); storageError.value = true }
   finally { loading.value = false }
 }
 async function commit(change: (next: State) => void): Promise<boolean> {
-  if (storageError.value || busy.value) return false
+  if (firebaseModeChanged.value) return false
+  if (firebaseApplying.value) {
+    firebaseMessage.value = 'firebaseSyncPending'
+    return false
+  }
+  if (storageError.value || busy.value || (firebaseBusy.value && !firebaseMode.value)) return false
   busy.value = true
   const next = clone(state.value)
   change(next)
   try {
-    if (accountMode.value) {
+    if (firebaseMode.value) {
+      if (!firebaseUid.value || !firebaseData.value) throw new Error('Firebase local data unavailable')
+      firebaseData.value = await recordFirebaseState(firebaseUid.value, firebaseData.value.revision, next)
+    } else if (accountMode.value) {
       if (!accountSubject.value || !accountData.value) throw new Error('Account data unavailable')
       accountData.value = await recordAccountState(accountSubject.value, accountData.value, next)
     } else await saveState(next)
     state.value = next
     if (accountMode.value) scheduleSync()
+    if (firebaseMode.value) scheduleFirebaseSync()
     return true
   } catch (error) { console.error('Saving study data failed:', error); storageError.value = true; return false }
   finally { busy.value = false }
@@ -188,7 +217,7 @@ async function signedIn(service: GoogleAuthService) {
     localProfile.value = profile
     try { await saveLocalAccountProfile(profile); profileError.value = false; announceProfileChange() }
     catch (error) { console.error('Saving account profile failed:', error); profileError.value = true }
-    if (preferredMode.value === 'local') return
+    if (preferredMode.value === 'local' || firebaseMode.value) return
     const cached = await loadCachedAccount(subject)
     if (cached && googleSignedIn.value && accountSubject.value === subject && preferredMode.value === 'account') {
       accountData.value = cached.account
@@ -214,15 +243,23 @@ function connected(service: GoogleAuthService) {
   if (preferredMode.value === 'account' && !busy.value) void synchronize(!accountMode.value)
 }
 async function localMode(remember = true) {
-  if (busy.value || syncBusy.value) return
+  if (busy.value || syncBusy.value || firebaseBusy.value) return
   busy.value = true
   let switched = false
   try {
+    const local = await loadState() ?? newState()
+    const hasRestore = await hasRestorePoint()
+    if (remember) writeFirebaseActiveUid()
     clearTimeout(syncTimer)
-    state.value = await loadState() ?? newState()
+    clearTimeout(firebaseTimer)
+    state.value = local
     draft.value = { ...newState().settings, ...state.value.settings }
     accountMode.value = false
-    restorePoint.value = await hasRestorePoint()
+    firebaseMode.value = false
+    firebaseModeChanged.value = false
+    firebaseUid.value = undefined
+    firebaseData.value = undefined
+    restorePoint.value = hasRestore
     syncMessage.value = undefined
     if (remember) saveModePreference('local')
     if (remember) accountRestoreFailed.value = false
@@ -280,6 +317,10 @@ async function syncWithConnection(enterAccount: boolean) {
   await synchronize(enterAccount)
 }
 async function useAccountMode() {
+  if (firebaseMode.value) {
+    await localMode()
+    if (firebaseMode.value) return
+  }
   if (!googleSignedIn.value && localProfile.value) {
     if (busy.value || syncBusy.value) return
     busy.value = true
@@ -309,6 +350,121 @@ async function useAccountMode() {
 function scheduleSync() {
   if (syncTimer) clearTimeout(syncTimer)
   syncTimer = window.setTimeout(() => { void synchronize(false) }, 2000)
+}
+function firebaseIdentity(session: FirebaseSession) {
+  const user = session.auth.currentUser
+  if (!user) return undefined
+  return { uid: user.uid, googleSubject: googleSubject(user) }
+}
+function scheduleFirebaseSync() {
+  clearTimeout(firebaseTimer)
+  firebaseMessage.value = 'firebaseSyncPending'
+  if (!firebaseSession.value?.consent || !navigator.onLine) return
+  firebaseTimer = window.setTimeout(() => { void runFirebaseSync(false) }, 2000)
+}
+function firebaseSessionChanged(session: FirebaseSession | undefined) {
+  firebaseSession.value = session
+  clearTimeout(firebaseTimer)
+  if (firebaseMode.value) {
+    firebaseMessage.value = 'firebaseSyncPending'
+    if (session?.consent && session.identity.uid === firebaseUid.value) scheduleFirebaseSync()
+  }
+}
+function firebaseConsentChanged(uid: string, enabled: boolean, source?: 'local' | 'google-account') {
+  const session = firebaseSession.value
+  if (!session || session.identity.uid !== uid) return
+  firebaseSession.value = { ...session, consent: enabled }
+  if (enabled) void runFirebaseSync(true, source, true)
+  else { clearTimeout(firebaseTimer); firebaseMessage.value = 'firebaseSyncPending' }
+}
+async function runFirebaseSync(explicit: boolean, source?: 'local' | 'google-account', allowReenable = false) {
+  const session = firebaseSession.value
+  if (!session || !session.consent || firebaseModeChanged.value || firebaseBusy.value || busy.value || syncBusy.value || connectingDrive.value) return
+  if (!navigator.onLine) { firebaseMessage.value = 'firebaseSyncPending'; return }
+  if (firebaseMode.value && firebaseUid.value !== session.identity.uid) { firebaseMessage.value = 'firebaseError'; return }
+  firebaseBusy.value = true
+  firebaseMessage.value = 'firebaseSyncPending'
+  let routeChanged = false
+  let baselineConflict = false
+  try {
+    const { activeFirebaseGeneration, enableFirebaseCloud, readFirebaseMigration, uploadFirebaseMigration } = await import('./firebaseMigration')
+    const { listFirebaseBaselines, syncFirebaseAccount } = await import('./firebaseSync')
+    const current = () => firebaseIdentity(session)
+    const generation = explicit
+      ? await enableFirebaseCloud(session.db, session.identity, current, allowReenable)
+      : await activeFirebaseGeneration(session.db, session.identity, current)
+    const baselines = await listFirebaseBaselines(session.db, session.identity, current, generation)
+    if (baselines.length > 1) { baselineConflict = true; throw new Error('Multiple cloud baselines require manual recovery') }
+    let data = await loadFirebaseLocal(session.identity.uid)
+    if (!data) {
+      if (!explicit) throw new Error('Firebase local history unavailable')
+      if (baselines.length === 1) {
+        const remote = await readFirebaseMigration(session.db, session.identity, current, generation, baselines[0])
+        data = await adoptFirebaseRemote(session.identity.uid, session.identity.googleSubject, remote)
+      } else {
+        if (!source) throw new Error('Select a migration source')
+        let backup = await prepareFirebaseMigration(session.identity.uid, session.identity.googleSubject, source, newState())
+        try { data = await startFirebaseLocal(session.identity.uid, session.identity.googleSubject, backup.id) }
+        catch (error) {
+          if (!(error instanceof FirebaseMigrationSourceChanged)) throw error
+          await archiveFirebaseMigration(session.identity.uid, session.identity.googleSubject, backup.id)
+          backup = await prepareFirebaseMigration(session.identity.uid, session.identity.googleSubject, source, newState())
+          data = await startFirebaseLocal(session.identity.uid, session.identity.googleSubject, backup.id)
+        }
+      }
+    }
+    if (baselines.length && baselines[0] !== data.baselineId) { baselineConflict = true; throw new Error('Cloud baseline conflicts with local history') }
+    if (!baselines.length) {
+      const backup = await loadFirebaseMigration(session.identity.uid)
+      if (!backup || backup.id !== data.baselineId) throw new Error('Cloud baseline missing and migration backup unavailable')
+      await uploadFirebaseMigration(session.db, session.identity, current, generation, backup)
+    }
+    if (!firebaseMode.value || firebaseUid.value !== session.identity.uid) {
+      const active = current()
+      if (!active || active.uid !== session.identity.uid || active.googleSubject !== session.identity.googleSubject) throw new Error('Firebase account changed')
+      writeFirebaseActiveUid(session.identity.uid)
+      clearTimeout(syncTimer)
+      accountMode.value = false
+      firebaseUid.value = session.identity.uid
+      firebaseMode.value = true
+      firebaseData.value = data
+      state.value = data.state
+      draft.value = { ...newState().settings, ...data.state.settings }
+      restorePoint.value = false
+      saveModePreference('local')
+      routeChanged = true
+    }
+    const result = await syncFirebaseAccount(session.db, session.identity, current, generation, async (uid, revision, remote) => {
+      if (busy.value) await new Promise<void>(resolve => {
+        const stop = watch(busy, value => { if (!value) { stop(); resolve() } })
+      })
+      firebaseApplying.value = true
+      try {
+        const applied = await applyFirebaseRemote(uid, revision, remote)
+        if (firebaseMode.value && firebaseUid.value === uid) {
+          firebaseData.value = applied.data
+          state.value = applied.data.state
+          draft.value = { ...newState().settings, ...applied.data.state.settings }
+        }
+        return applied
+      } finally { firebaseApplying.value = false }
+    })
+    if (firebaseMode.value && firebaseUid.value === session.identity.uid) {
+      const latest = await loadFirebaseLocal(session.identity.uid)
+      if (!latest) throw new Error('Firebase local history unavailable')
+      if (latest.revision !== result.data.revision) {
+        firebaseMessage.value = 'firebaseSyncPending'
+        scheduleFirebaseSync()
+        return
+      }
+    }
+    firebaseMessage.value = result.conflicts.length ? 'firebaseSyncConflict' : 'firebaseSyncDone'
+    routeChanged = true
+  } catch (error) {
+    console.error('Firebase synchronization failed:', error)
+    firebaseMessage.value = baselineConflict || (error instanceof Error && error.name === 'FirebaseBaselineConflict') ? 'firebaseSyncConflict' : 'firebaseError'
+  } finally { firebaseBusy.value = false }
+  if (routeChanged) await applyRoute()
 }
 async function synchronize(enterAccount: boolean) {
   if (enterAccount ? accountMode.value : !accountMode.value) return
@@ -480,14 +636,14 @@ function downloadBackup() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = backupFilename(accountMode.value ? 'account' : 'local', accountSubject.value)
+    link.download = backupFilename(accountMode.value || firebaseMode.value ? 'account' : 'local', firebaseMode.value ? firebaseUid.value : accountSubject.value)
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     backupMessage.value = 'backupDownloaded'
   } catch (error) { console.error('Backup export failed:', error); backupMessage.value = 'backupFailed' }
 }
 async function restoreBackup() {
-  if (!backupPreview.value || busy.value || syncBusy.value || connectingDrive.value || storageError.value || accountMode.value) return
+  if (!backupPreview.value || busy.value || syncBusy.value || connectingDrive.value || storageError.value || accountMode.value || firebaseMode.value) return
   const replacement = clone(backupPreview.value)
   if (!window.confirm(t('restoreConfirm'))) return
   busy.value = true
@@ -502,7 +658,7 @@ async function restoreBackup() {
   finally { busy.value = false }
 }
 async function undoBackupRestore() {
-  if (busy.value || syncBusy.value || connectingDrive.value || storageError.value || accountMode.value || !window.confirm(t('undoConfirm'))) return
+  if (busy.value || syncBusy.value || connectingDrive.value || storageError.value || accountMode.value || firebaseMode.value || !window.confirm(t('undoConfirm'))) return
   busy.value = true
   try {
     state.value = await undoRestore()
@@ -576,7 +732,7 @@ async function restoreProfile(profile: LocalAccountProfile) {
   localProfile.value = profile
   accountSubject.value = profile.subject
   accountVisited.value = true
-  if (preferredMode.value !== 'account') return
+  if (preferredMode.value !== 'account' || firebaseMode.value) return
   let cached
   try { cached = await loadCachedAccount(profile.subject) }
   catch (error) { console.error('Restoring account history failed:', error); syncMessage.value = 'syncFailed'; accountRestoreFailed.value = true; return }
@@ -590,7 +746,7 @@ async function restoreProfile(profile: LocalAccountProfile) {
   syncMessage.value = 'syncPending'
 }
 async function reconcileProfile() {
-  if (!profileUpdatePending || reconcilingProfile || busy.value || syncBusy.value || connectingDrive.value || loading.value || initializing.value) return
+  if (!profileUpdatePending || reconcilingProfile || busy.value || syncBusy.value || firebaseBusy.value || connectingDrive.value || loading.value || initializing.value) return
   reconcilingProfile = true
   profileUpdatePending = false
   try {
@@ -617,11 +773,26 @@ async function reconcileProfile() {
 }
 if (profileChannel) profileChannel.onmessage = () => { profileUpdatePending = true; void reconcileProfile() }
 function profileStorageChanged(event: StorageEvent) {
+  if (event.key === firebaseActiveUidKey && event.newValue !== (firebaseMode.value ? firebaseUid.value : null)) {
+    firebaseModeChanged.value = true
+    clearTimeout(firebaseTimer)
+  }
   if (!profileChannel && event.key === profileChangeKey) { profileUpdatePending = true; void reconcileProfile() }
 }
-watch([busy, syncBusy, connectingDrive, loading, initializing], () => { if (profileUpdatePending && !initializing.value) void reconcileProfile() })
+watch([busy, syncBusy, firebaseBusy, connectingDrive, loading, initializing], () => { if (profileUpdatePending && !initializing.value) void reconcileProfile() })
 onMounted(async () => {
   try {
+    try {
+      const uid = readFirebaseActiveUid()
+      if (uid) {
+        const cached = await loadFirebaseLocal(uid)
+        if (!cached) throw new Error('Firebase local history unavailable')
+        firebaseUid.value = uid
+        firebaseData.value = cached
+        firebaseMode.value = true
+        firebaseMessage.value = 'firebaseSyncPending'
+      }
+    } catch (error) { console.error('Restoring Firebase history failed:', error); firebaseMessage.value = 'firebaseError' }
     await load()
     if (!storageError.value) {
       loading.value = true
@@ -636,10 +807,13 @@ onMounted(async () => {
     window.addEventListener('popstate', applyRoute)
   } finally { initializing.value = false }
 })
-function online() { if (accountMode.value) scheduleSync() }
-const syncInterval = window.setInterval(() => { if (accountMode.value && navigator.onLine) void synchronize(false) }, 60000)
+function online() { if (accountMode.value) scheduleSync(); if (firebaseMode.value) scheduleFirebaseSync() }
+const syncInterval = window.setInterval(() => {
+  if (accountMode.value && navigator.onLine) void synchronize(false)
+  if (firebaseMode.value && navigator.onLine) void runFirebaseSync(false)
+}, 60000)
 onMounted(() => { window.addEventListener('online', online); window.addEventListener('storage', profileStorageChanged) })
-onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.removeEventListener('online', online); window.removeEventListener('storage', profileStorageChanged); clearTimeout(syncTimer); clearInterval(syncInterval); profileChannel?.close() })
+onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.removeEventListener('online', online); window.removeEventListener('storage', profileStorageChanged); clearTimeout(syncTimer); clearTimeout(firebaseTimer); clearInterval(syncInterval); profileChannel?.close() })
 </script>
 
 <template>
@@ -647,7 +821,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
     <div v-if="initializing" class="message" role="status">{{ t('loading') }}</div>
     <header v-if="!initializing" class="topbar">
       <div class="top-inner">
-        <button class="brand" @click="go('home')" aria-label="WordPocket home"><span class="brand-icon">W</span><span>WordPocket<small>{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</small></span></button>
+        <button class="brand" @click="go('home')" aria-label="WordPocket home"><span class="brand-icon">W</span><span>WordPocket<small>{{ firebaseMode ? t('firebaseModeActive') : accountMode ? t('accountModeActive') : t('localModeActive') }}</small></span></button>
         <nav :aria-label="t('home')">
           <button :class="{ active: page === 'home' }" @click="go('home')">{{ t('home') }}</button>
           <button :class="{ active: page === 'words' || page === 'detail' }" @click="go('words')">{{ t('words') }}</button>
@@ -659,13 +833,17 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
     </header>
     <main v-if="!initializing">
       <p v-if="preferenceError" class="alert" role="alert">{{ t('modePreferenceError') }}</p>
+      <p v-if="firebaseModeChanged" class="alert" role="alert">{{ t('firebaseOtherTab') }}</p>
       <p v-if="profileError" class="alert" role="alert">{{ t('profileStorageError') }}</p>
       <p v-if="accountRestoreFailed" class="alert" role="alert">{{ t('accountCacheUnavailable') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('accountProgressPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
+      <p v-if="firebaseMessage && firebaseMode" class="alert" role="status">{{ t(firebaseMessage) }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <div v-show="page === 'account' && !loading && !vocabularyLoading && !storageError && !vocabularyError" class="narrow account-page">
         <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
         <p class="alert" role="note">{{ t('syncExperimental') }}</p>
-        <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :profile="localProfile" :locked="busy || syncBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" @drive-disconnected="driveDisconnected" />
+        <GoogleAccount v-if="accountVisited" ref="googleAccount" :language="state.settings.uiLanguage" :profile="localProfile" :locked="busy || syncBusy || firebaseBusy || connectingDrive" @signed-in="signedIn" @connected="connected" @disconnected="disconnectGoogle" @expired="expiredGoogle" @drive-disconnected="driveDisconnected" />
+        <FirebaseAccount v-if="firebaseConfigured" :language="state.settings.uiLanguage" :sync-available="true" :locked="busy || syncBusy || firebaseBusy || connectingDrive" @session="firebaseSessionChanged" @consent-changed="firebaseConsentChanged" @sync-requested="runFirebaseSync(true, $event)" />
+        <p v-if="firebaseMessage" role="status">{{ t(firebaseMessage) }}</p>
       </div>
       <div v-if="loading || vocabularyLoading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
@@ -709,11 +887,11 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
         <section v-show="page === 'account'" class="narrow account-page">
           <div class="card backup-panel">
             <h2>{{ t('dataMode') }}</h2>
-            <p role="status" class="mode-status">{{ accountMode ? t('accountModeActive') : t('localModeActive') }}</p>
+            <p role="status" class="mode-status">{{ firebaseMode ? t('firebaseModeActive') : accountMode ? t('accountModeActive') : t('localModeActive') }}</p>
             <p class="hint">{{ t('modeExplanation') }}</p>
             <div class="mode-actions">
-              <button class="secondary" :aria-pressed="!accountMode" :disabled="busy || syncBusy || connectingDrive || (!accountMode && ((!googleSignedIn && !localProfile) || preferredMode === 'local'))" @click="localMode()">{{ t('useLocalMode') }}</button>
-              <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || connectingDrive || (!googleSignedIn && !localProfile) || accountMode" @click="useAccountMode">{{ t('useAccountMode') }}</button>
+              <button class="secondary" :aria-pressed="!accountMode && !firebaseMode" :disabled="busy || syncBusy || firebaseBusy || connectingDrive || (!firebaseMode && !accountMode && ((!googleSignedIn && !localProfile) || preferredMode === 'local'))" @click="localMode()">{{ t('useLocalMode') }}</button>
+              <button class="secondary" :aria-pressed="accountMode" :disabled="busy || syncBusy || firebaseBusy || connectingDrive || (!googleSignedIn && !localProfile) || accountMode" @click="useAccountMode">{{ t('useAccountMode') }}</button>
             </div>
             <button class="secondary" :disabled="syncBusy || connectingDrive || (!googleSignedIn && !localProfile) || !accountMode" @click="syncWithConnection(false)">{{ t('syncNow') }}</button>
             <p v-if="syncMessage" role="status">{{ t(syncMessage) }}</p>
@@ -723,23 +901,23 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <div class="backup-heading"><div><span class="eyebrow">BACKUP &amp; RESTORE</span><h2>{{ t('backup') }}</h2><p class="hint">{{ t('backupIntro') }}</p></div><span class="backup-symbol" aria-hidden="true">↓</span></div>
             <p class="backup-warning">{{ t('backupPrivacy') }}</p>
             <div class="backup-step">
-              <div class="backup-step-heading"><span class="step-number">1</span><div><h3>{{ t('backupSaveTitle') }}</h3><p class="hint">{{ accountMode ? t('backupAccountDesc') : t('backupLocalDesc') }}</p></div></div>
+              <div class="backup-step-heading"><span class="step-number">1</span><div><h3>{{ t('backupSaveTitle') }}</h3><p class="hint">{{ accountMode || firebaseMode ? t('backupAccountDesc') : t('backupLocalDesc') }}</p></div></div>
               <button class="primary backup-action" :disabled="busy" @click="downloadBackup">{{ t('downloadBackup') }}</button>
             </div>
             <div class="backup-step">
               <div class="backup-step-heading"><span class="step-number">2</span><div><h3>{{ t('backupRestoreTitle') }}</h3><p class="hint">{{ t('backupRestoreDesc') }}</p></div></div>
-              <p v-if="accountMode" class="backup-warning">{{ t('localRestoreOnly') }}</p>
-              <label class="file-picker" :class="{ disabled: accountMode || busy || syncBusy || connectingDrive }">
+              <p v-if="accountMode || firebaseMode" class="backup-warning">{{ t('localRestoreOnly') }}</p>
+              <label class="file-picker" :class="{ disabled: accountMode || firebaseMode || busy || syncBusy || connectingDrive }">
                 <span>{{ t('chooseBackup') }}</span>
-                <input :key="backupInputKey" type="file" accept=".json,application/json" :disabled="accountMode || busy || syncBusy || connectingDrive" @change="chooseBackup">
+                <input :key="backupInputKey" type="file" accept=".json,application/json" :disabled="accountMode || firebaseMode || busy || syncBusy || connectingDrive" @change="chooseBackup">
               </label>
               <div v-if="backupFile" class="selected-file">
                 <div><strong>{{ backupFile.name }}</strong><p v-if="checkingBackup" class="hint">{{ t('checkingBackup') }}</p>
                   <p v-else-if="backupPreview" class="hint">{{ t('backupReady') }} · {{ t('backupRecords') }} {{ Object.keys(backupPreview.records).length }} · {{ t('backupDays') }} {{ backupPreview.studyDates.length }}</p></div>
                 <button class="text-button" :aria-label="t('clearBackup')" @click="clearBackupSelection">{{ t('clearBackup') }}</button>
               </div>
-              <button class="secondary backup-action" :disabled="busy || syncBusy || connectingDrive || checkingBackup || !backupPreview || accountMode" @click="restoreBackup">{{ t('restoreBackup') }}</button>
-              <button v-if="restorePoint && !accountMode" class="text-button recovery-action" :disabled="busy || syncBusy || connectingDrive" @click="undoBackupRestore">{{ t('undoRestore') }}</button>
+              <button class="secondary backup-action" :disabled="busy || syncBusy || connectingDrive || checkingBackup || !backupPreview || accountMode || firebaseMode" @click="restoreBackup">{{ t('restoreBackup') }}</button>
+              <button v-if="restorePoint && !accountMode && !firebaseMode" class="text-button recovery-action" :disabled="busy || syncBusy || connectingDrive" @click="undoBackupRestore">{{ t('undoRestore') }}</button>
             </div>
             <p v-if="backupMessage" role="status" class="backup-feedback">{{ t(backupMessage) }}</p>
           </div>

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { adoptFirebaseRemote, applyFirebaseRemote, loadFirebaseLocal, loadState, prepareFirebaseMigration, recordFirebaseState, saveState, startFirebaseLocal } from './storage'
+import { adoptFirebaseRemote, applyFirebaseRemote, archiveFirebaseMigration, loadFirebaseLocal, loadState, prepareFirebaseMigration, recordFirebaseState, saveState, startFirebaseLocal } from './storage'
 import { newState } from './study'
 
 describe('Firebase local event queue', () => {
@@ -30,6 +30,22 @@ describe('Firebase local event queue', () => {
     await expect(startFirebaseLocal('changed-source', 'changed-subject', migration.id)).rejects.toThrow(/source changed/)
     expect(await loadFirebaseLocal('changed-source')).toBeUndefined()
     expect(await loadState()).toEqual(changed)
+    await archiveFirebaseMigration('changed-source', 'changed-subject', migration.id)
+    const updated = await prepareFirebaseMigration('changed-source', 'changed-subject', 'local', original)
+    expect(updated.id).not.toBe(migration.id)
+    expect((await startFirebaseLocal('changed-source', 'changed-subject', updated.id)).state).toEqual(changed)
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('wordpocket', 1)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const archived = await new Promise<unknown>((resolve, reject) => {
+      const request = db.transaction('app').objectStore('app').get(`firebaseMigrationBackup:changed-source:${migration.id}`)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    db.close()
+    expect(archived).toEqual(migration)
   })
 
   it('retains both branches without applying conflicting remote edits', async () => {

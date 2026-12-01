@@ -74,12 +74,17 @@ const ko = {
   backupDownloaded: '백업 다운로드를 시작했습니다.', checkingBackup: '백업 파일을 확인하는 중…',
   backupReady: '복원할 수 있는 파일입니다', backupRecords: '단어 기록', backupDays: '학습일',
   clearBackup: '선택 취소', eventTools: '이벤트 기록 도구',
-  firebaseTitle: 'Firebase 계정과 동기화', firebasePrivacy: '동의하면 설정, 학습 기록, 계획 및 개인 단어가 Firebase에 저장됩니다. 암호화되지 않은 데이터이며 동의는 이 기기에서 철회할 수 있습니다.',
-  firebaseLogin: 'Google로 로그인', firebaseLogout: '계정 연결 해제', firebaseEnable: '클라우드 동기화 동의', firebaseDisable: '이 기기의 동기화 해제',
-  firebaseDelete: '클라우드 데이터 삭제', firebaseDeleteConfirm: 'Firebase에 저장된 학습 데이터를 삭제하고 동기화를 중지합니다. 로컬 데이터와 Drive 데이터는 삭제하지 않습니다. 계속할까요?',
+  firebaseTitle: 'Firebase 계정과 동기화', firebasePrivacy: '동의하면 설정, 학습 기록, 계획 및 개인 단어가 Firebase에 저장됩니다. 앱 자체 암호화는 적용되지 않으며 동의는 이 기기에서 철회할 수 있습니다.',
+  firebaseLogin: 'Google로 로그인', firebaseLogout: 'Firebase 계정 연결 해제', firebaseEnable: '클라우드 동기화 동의', firebaseDisable: '이 기기의 동기화 해제',
+  firebaseDelete: '클라우드 데이터 삭제', firebaseDeleteConfirm: 'Firebase의 학습 데이터를 삭제하고 모든 기기의 동기화를 중지합니다. 재업로드 방지를 위한 계정별 제어 정보는 남으며 로컬과 Drive 데이터는 삭제하지 않습니다. 계속할까요?',
   firebaseOff: '동기화 동의 없음', firebaseOn: '이 기기에서 동기화에 동의함', firebaseNoAccount: '로그인하지 않았습니다.',
   firebaseUnavailable: 'Firebase 동기화 기능을 사용할 수 없습니다.', firebaseError: 'Firebase 작업에 실패했습니다. 로컬 데이터는 보존됩니다. 연결과 권한을 확인하세요.',
-  firebasePending: '동기화 준비 중입니다. 로그인이나 동의만으로 데이터가 전송되지는 않습니다.'
+  firebasePending: '동기화 준비 중입니다. 로그인이나 동의만으로 데이터가 전송되지는 않습니다.',
+  firebaseSource: '처음 연결할 때 가져올 데이터', firebaseSourceChoose: '선택하세요', firebaseSourceLocal: '이 기기의 로컬 기록', firebaseSourceAccount: '같은 Google 계정의 기존 기록',
+  firebaseSetupNote: '기존 Firebase 기록이 있으면 이 기기의 기록을 합치지 않고 Firebase 기록을 사용합니다. 처음 업로드하기 전에 JSON 백업과 계정 이벤트 백업을 보관하세요.',
+  firebaseSyncNow: 'Firebase 동기화', firebaseModeActive: 'Firebase 계정 기록', firebaseSyncPending: 'Firebase 기록은 이 기기에 보존됩니다. 동기화가 완료되지 않았습니다.',
+  firebaseSyncDone: 'Firebase 동기화 완료', firebaseSyncConflict: 'Firebase 기록에 충돌이 있어 자동 병합하지 않았습니다. 모든 기록은 보존됩니다.',
+  firebaseOtherTab: '다른 탭에서 데이터 모드가 바뀌었습니다. 변경 사항을 저장하기 전에 이 탭을 새로고침하세요.'
 }
 type Key = keyof typeof ko
 const en: Record<Key, string> = {
@@ -155,12 +160,17 @@ const en: Record<Key, string> = {
   backupDownloaded: 'Backup download started.', checkingBackup: 'Checking backup…',
   backupReady: 'Ready to restore', backupRecords: 'Word records', backupDays: 'Study days',
   clearBackup: 'Clear selection', eventTools: 'Event history tools',
-  firebaseTitle: 'Firebase account and sync', firebasePrivacy: 'With your consent, settings, study records, plans and personal words are stored in Firebase. Data is not encrypted; you can withdraw consent on this device.',
-  firebaseLogin: 'Sign in with Google', firebaseLogout: 'Disconnect account', firebaseEnable: 'Consent to cloud sync', firebaseDisable: 'Disable sync on this device',
-  firebaseDelete: 'Delete cloud data', firebaseDeleteConfirm: 'Delete study data in Firebase and stop syncing? Local and Drive data will not be deleted.',
+  firebaseTitle: 'Firebase account and sync', firebasePrivacy: 'With your consent, settings, study records, plans and personal words are stored in Firebase without app-level encryption. You can withdraw consent on this device.',
+  firebaseLogin: 'Sign in with Google', firebaseLogout: 'Disconnect Firebase account', firebaseEnable: 'Consent to cloud sync', firebaseDisable: 'Disable sync on this device',
+  firebaseDelete: 'Delete cloud data', firebaseDeleteConfirm: 'Delete Firebase study data and stop sync on all devices? An account-level control remains to prevent re-uploads. Local and Drive data are not deleted.',
   firebaseOff: 'Sync not authorized', firebaseOn: 'Sync authorized on this device', firebaseNoAccount: 'Not signed in.',
   firebaseUnavailable: 'Firebase sync is unavailable.', firebaseError: 'Firebase operation failed. Local data is preserved. Check connectivity and permissions.',
-  firebasePending: 'Sync is being prepared. Signing in or consenting alone does not transmit data.'
+  firebasePending: 'Sync is being prepared. Signing in or consenting alone does not transmit data.',
+  firebaseSource: 'Data to use for the first connection', firebaseSourceChoose: 'Select a source', firebaseSourceLocal: 'Local data on this device', firebaseSourceAccount: 'Existing history for the same Google account',
+  firebaseSetupNote: 'If Firebase already has data, it is used separately without merging this device’s local data. Save a JSON backup and account event archive before the first upload.',
+  firebaseSyncNow: 'Sync Firebase', firebaseModeActive: 'Firebase account data', firebaseSyncPending: 'Firebase data is kept on this device. Sync is not complete.',
+  firebaseSyncDone: 'Firebase sync complete', firebaseSyncConflict: 'Firebase histories conflict and were not merged automatically. All history is preserved.',
+  firebaseOtherTab: 'The data mode changed in another tab. Reload this tab before making changes.'
 }
 const ja: Record<Key, string> = {
   tagline: '毎日少しずつ、ポケットの単語帳', home: 'ホーム', settings: '学習設定', words: '単語帳', today: '今日の学習',
@@ -234,12 +244,17 @@ const ja: Record<Key, string> = {
   backupDownloaded: 'バックアップのダウンロードを開始しました。', checkingBackup: 'バックアップを確認中…',
   backupReady: '復元できるファイルです', backupRecords: '単語記録', backupDays: '学習日',
   clearBackup: '選択解除', eventTools: 'イベント履歴ツール',
-  firebaseTitle: 'Firebase アカウントと同期', firebasePrivacy: '同意すると設定、学習記録、計画、個人単語が Firebase に保存されます。データは暗号化されず、この端末で同意を撤回できます。',
-  firebaseLogin: 'Google でログイン', firebaseLogout: 'アカウントの接続解除', firebaseEnable: 'クラウド同期に同意', firebaseDisable: 'この端末の同期を解除',
-  firebaseDelete: 'クラウドデータを削除', firebaseDeleteConfirm: 'Firebase の学習データを削除し同期を停止します。端末と Drive のデータは削除されません。続行しますか？',
+  firebaseTitle: 'Firebase アカウントと同期', firebasePrivacy: '同意すると設定、学習記録、計画、個人単語が Firebase に保存されます。アプリ独自の暗号化はなく、この端末で同意を撤回できます。',
+  firebaseLogin: 'Google でログイン', firebaseLogout: 'Firebase アカウントの接続解除', firebaseEnable: 'クラウド同期に同意', firebaseDisable: 'この端末の同期を解除',
+  firebaseDelete: 'クラウドデータを削除', firebaseDeleteConfirm: 'Firebase の学習データを削除し、すべての端末の同期を停止します。再アップロード防止の制御情報は残り、端末と Drive のデータは削除されません。続行しますか？',
   firebaseOff: '同期への同意なし', firebaseOn: 'この端末で同期に同意済み', firebaseNoAccount: 'ログインしていません。',
   firebaseUnavailable: 'Firebase 同期を利用できません。', firebaseError: 'Firebase の操作に失敗しました。端末のデータは保持されます。接続と権限を確認してください。',
-  firebasePending: '同期を準備中です。ログインや同意だけではデータは送信されません。'
+  firebasePending: '同期を準備中です。ログインや同意だけではデータは送信されません。',
+  firebaseSource: '初回接続時に使うデータ', firebaseSourceChoose: '選択してください', firebaseSourceLocal: 'この端末のローカル記録', firebaseSourceAccount: '同じ Google アカウントの既存記録',
+  firebaseSetupNote: 'Firebase に記録がある場合、この端末のローカル記録と混ぜずに使用します。初回アップロードの前に JSON とアカウントイベントをバックアップしてください。',
+  firebaseSyncNow: 'Firebase を同期', firebaseModeActive: 'Firebase アカウント記録', firebaseSyncPending: 'Firebase の記録はこの端末に保持されています。同期は完了していません。',
+  firebaseSyncDone: 'Firebase の同期が完了しました', firebaseSyncConflict: 'Firebase の履歴が競合したため自動統合しませんでした。すべての履歴は保持されます。',
+  firebaseOtherTab: '別のタブでデータモードが変更されました。変更する前にこのタブを再読み込みしてください。'
 }
 export function translate(language: UiLanguage, key: Key): string { return ({ ko, en, ja })[language][key] }
 export type TranslationKey = Key

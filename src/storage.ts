@@ -241,15 +241,19 @@ export interface FirebaseMigrationBackup {
   uid: string
   googleSubject: string
   source: 'local' | 'google-account'
+  sourceExists: boolean
   backup: string
   archive?: string
   sourceRevision?: string
   heads: string[]
 }
+export class FirebaseMigrationSourceChanged extends Error {
+  constructor() { super('Migration source changed'); this.name = 'FirebaseMigrationSourceChanged' }
+}
 
 const migrationSchema = z.object({
   id: z.string().uuid(), uid: z.string().min(1).max(128), googleSubject: z.string().min(1).max(255),
-  source: z.enum(['local', 'google-account']), backup: z.string(), archive: z.string().optional(),
+  source: z.enum(['local', 'google-account']), sourceExists: z.boolean(), backup: z.string(), archive: z.string().optional(),
   sourceRevision: z.string().optional(), heads: z.array(z.string().uuid())
 }).strict()
 
@@ -257,13 +261,30 @@ export function validateMigration(value: unknown): FirebaseMigrationBackup {
   const migration = migrationSchema.parse(value)
   parseBackup(migration.backup)
   if (migration.source === 'google-account') {
-    if (!migration.archive || !migration.sourceRevision) throw new Error('Incomplete account migration backup')
+    if (!migration.sourceExists || !migration.archive || !migration.sourceRevision) throw new Error('Incomplete account migration backup')
     const heads = findHeads(parseArchive(migration.archive)).map(event => event.id)
     if (JSON.stringify(heads) !== JSON.stringify(migration.heads)) throw new Error('Invalid migration heads')
   } else if (migration.archive !== undefined || migration.sourceRevision !== undefined || migration.heads.length) {
     throw new Error('Invalid local migration backup')
   }
   return migration
+}
+
+export async function loadFirebaseMigration(uid: string): Promise<FirebaseMigrationBackup | undefined> {
+  firebaseConsentKey(uid)
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readonly')
+      const request = tx.objectStore('app').get(`firebaseMigration:${uid}`)
+      request.onsuccess = () => {
+        try { resolve(request.result === undefined ? undefined : validateMigration(request.result)) }
+        catch (reason) { reject(reason) }
+      }
+      request.onerror = () => reject(request.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally { db.close() }
 }
 
 export async function prepareFirebaseMigration(
@@ -312,7 +333,7 @@ export async function prepareFirebaseMigration(
               const backup = exportBackup(state)
               parseBackup(backup)
               result = {
-                id: crypto.randomUUID(), uid, googleSubject, source, backup, archive, sourceRevision, heads
+                id: crypto.randomUUID(), uid, googleSubject, source, sourceExists: request.result !== undefined, backup, archive, sourceRevision, heads
               }
               store.add(result, pendingKey)
             } catch (reason) { failure = reason; tx.abort() }
@@ -403,10 +424,11 @@ export async function startFirebaseLocal(uid: string, subject: string, migration
                 try {
                   const baseline = parseBackup(migration.backup)
                   if (migration.source === 'local') {
-                    if (source.result !== undefined && !sameOperationState(source.result as State, baseline)) throw new Error('Migration source changed')
+                    if ((source.result !== undefined) !== migration.sourceExists ||
+                        (source.result !== undefined && !sameOperationState(source.result as State, baseline))) throw new FirebaseMigrationSourceChanged()
                   } else {
                     const account = source.result as AccountData | undefined
-                    if (!account || account.revision !== migration.sourceRevision || account.head !== migration.heads[0]) throw new Error('Migration source changed')
+                    if (!account || account.revision !== migration.sourceRevision || account.head !== migration.heads[0]) throw new FirebaseMigrationSourceChanged()
                   }
                   result = { revision: crypto.randomUUID(), baselineId: migration.id, baseline: migration.backup, state: baseline, events: [], applied: [] }
                   store.add(result, key)
@@ -417,6 +439,36 @@ export async function startFirebaseLocal(uid: string, subject: string, migration
         } catch (reason) { failure = reason; tx.abort() }
       }
       tx.oncomplete = () => resolve(result)
+      tx.onerror = () => reject(failure ?? tx.error)
+      tx.onabort = () => reject(failure ?? tx.error)
+    })
+  } finally { db.close() }
+}
+
+export async function archiveFirebaseMigration(uid: string, subject: string, migrationId: string): Promise<void> {
+  const key = firebaseLocalKey(uid)
+  const db = await openDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('app', 'readwrite')
+      const store = tx.objectStore('app')
+      let failure: unknown
+      const local = store.get(key)
+      local.onsuccess = () => {
+        try {
+          if (local.result !== undefined) throw new Error('Cannot restart an active Firebase history')
+          const pending = store.get(`firebaseMigration:${uid}`)
+          pending.onsuccess = () => {
+            try {
+              const backup = validateMigration(pending.result)
+              if (backup.uid !== uid || backup.googleSubject !== subject || backup.id !== migrationId) throw new Error('Migration identity mismatch')
+              store.add(backup, `firebaseMigrationBackup:${uid}:${backup.id}`)
+              store.delete(`firebaseMigration:${uid}`)
+            } catch (reason) { failure = reason; tx.abort() }
+          }
+        } catch (reason) { failure = reason; tx.abort() }
+      }
+      tx.oncomplete = () => resolve()
       tx.onerror = () => reject(failure ?? tx.error)
       tx.onabort = () => reject(failure ?? tx.error)
     })
