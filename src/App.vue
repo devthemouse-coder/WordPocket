@@ -9,7 +9,7 @@ import { loadCachedAccount, readModePreference, writeModePreference, type ModePr
 import { autoSignInEnabled, type GoogleAuthService } from './googleAuth'
 import { DriveError } from './googleDrive'
 import { backupFilename, exportBackup, parseBackup } from './backup'
-import { loadLanguage, words as seedWords } from './data'
+import { curatedEnglishSource, loadLanguage, words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
 import { adoptFirebaseRemote, applyFirebaseRemote, archiveFirebaseMigration, FirebaseMigrationSourceChanged, hasMeaningfulFirebaseState, hasRestorePoint, loadAccount, loadFirebaseLocal, loadFirebaseMigration, loadLocalAccountProfile, loadState, mergeFirebaseSnapshotStates, prepareFirebaseMigration, recordFirebaseState, restoreState, saveAccount, saveLocalAccountProfile, saveState, startFirebaseLocal, undoRestore, type AccountData, type FirebaseLocalData, type LocalAccountProfile } from './storage'
 import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from './syncEvents'
@@ -1016,7 +1016,18 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <div v-if="selected.example" class="example"><strong>{{ t('example') }}</strong><p>{{ selected.example }}</p><p class="muted">{{ selected.exampleTranslation }}</p></div>
             <p>{{ state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('attempts') }} {{ state.records[selected.id]?.attempts || 0 }}</p>
             <p>{{ t('status') }}: {{ state.records[selected.id]?.mastery === 'known' ? t('known') : state.records[selected.id]?.mastery === 'again' ? t('needsReview') : state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('nextReview') }}: {{ state.records[selected.id]?.nextReview || t('notScheduled') }}</p>
-            <p class="hint">{{ wikidataSourceUrl(selected) ? t('wikidataNote') : t('disclaimer') }} <br><a v-if="wikidataSourceUrl(selected)" :href="wikidataSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ selected.source }}</a><template v-else>{{ selected.source }}</template> · <a v-if="translationSourceUrl(selected)" :href="translationSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ t('translationSource') }}</a><template v-if="translationSourceUrl(selected)"> · </template>{{ selected.sourceVerification === 'verified' ? t('sourceVerified') : t('sourceUnverified') }} · {{ selected.reviewStatus }} · v{{ selected.version }}</p>
+            <p class="hint">
+              {{ wikidataSourceUrl(selected) ? t('wikidataNote') : selected.source === curatedEnglishSource ? t('curatedEnglishNote') : t('disclaimer') }} <br>
+              <a v-if="wikidataSourceUrl(selected)" :href="wikidataSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ selected.source }}</a>
+              <template v-else-if="selected.source === curatedEnglishSource">
+                <a href="https://github.com/mhagiwara/cc-kedict/tree/625a7556e7579d415727358d5b6e873aa5a50338" target="_blank" rel="noopener noreferrer">CC-KEDICT (Masato Hagiwara, Wiktionary contributors)</a> ·
+                <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 3.0</a> ·
+                <a href="https://github.com/X-Trivle/LexiCore/tree/47460d26346380cc2bfcd399699cad6c391d8412" target="_blank" rel="noopener noreferrer">LexiCore-5000 (LexiCore maintainers)</a> ·
+                <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> ·
+                <a href="https://github.com/X-Trivle/LexiCore/blob/47460d26346380cc2bfcd399699cad6c391d8412/NOTICE.md" target="_blank" rel="noopener noreferrer">NOTICE</a>
+              </template><template v-else>{{ selected.source }}</template> ·
+              <a v-if="translationSourceUrl(selected)" :href="translationSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ t('translationSource') }}</a><template v-if="translationSourceUrl(selected)"> · </template>{{ selected.sourceVerification === 'verified' ? t('sourceVerified') : t('sourceUnverified') }} · {{ selected.reviewStatus }} · v{{ selected.version }}
+            </p>
             <form class="notes-form" @submit.prevent="saveNotes(selected)">
               <h2>{{ t('myNotes') }}</h2><p class="hint">{{ t('notesIntro') }}</p>
               <label>{{ t('noteMeanings') }}<textarea v-model="noteDraft.meanings" rows="2" @input="notesSaved = false"></textarea></label>

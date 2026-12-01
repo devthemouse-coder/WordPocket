@@ -70,4 +70,12 @@ describe('word collection', () => {
       })
     }
   })
+  it('preserves existing IDs and distinguishes basic and exam-preparation additions', () => {
+    expect(words.find(word => word.id === 'expanded-90')?.term).toBe('提案')
+    const additions = words.filter(word => word.id.startsWith('expanded-') && Number(word.id.slice(9)) > 90)
+    expect(additions.filter(word => word.difficulty === 'beginner' && word.purposes?.includes('conversation')).length).toBeGreaterThanOrEqual(100)
+    expect(additions.filter(word => word.difficulty === 'intermediate' && word.purposes?.includes('exam')).length).toBeGreaterThanOrEqual(100)
+    expect(additions.every(word => word.language === 'en' && word.sourceVerification === 'verified' &&
+      word.reviewStatus === 'unreviewed' && !word.examEvidence)).toBe(true)
+  })
 })

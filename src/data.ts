@@ -4,21 +4,27 @@ import meanings from './data/meanings.json'
 import englishSupplement from './data/wikidata-en-supplement.json'
 import type { Difficulty, Language, StudyPurpose, Word } from './types'
 
+export const curatedEnglishSource = 'CC-KEDICT / LexiCore-5000'
 const original: Word[] = data.words.map(([language, term, reading, pronunciation, meaning, partOfSpeech, example, exampleTranslation, difficulty, topic], index) => ({
   id: `seed-${index + 1}`, language: language as Language, term, reading, pronunciation, meaning, partOfSpeech,
   example, exampleTranslation, difficulty: difficulty as Difficulty, topic,
-  source: data.source, reviewStatus: data.reviewStatus, version: data.version,
+  source: data.source, reviewStatus: data.reviewStatus, version: data.version, sourceVerification: 'unverified' as const,
   purposes: topic === 'school' ? ['exam'] : ['conversation']
 }))
-const additions: Word[] = expanded.words.map(([language, term, reading, pronunciation, meaning, partOfSpeech, example, exampleTranslation, difficulty, topic, purpose], index) => ({
-  id: `expanded-${index + 1}`, language: language as Language, term, reading, pronunciation, meaning, partOfSpeech,
-  example, exampleTranslation, difficulty: difficulty as Difficulty, topic, purposes: [purpose as StudyPurpose],
-  source: expanded.source, reviewStatus: expanded.reviewStatus, version: expanded.version
-}))
+const additions: Word[] = expanded.words.map(([language, term, reading, pronunciation, meaning, partOfSpeech, example, exampleTranslation, difficulty, topic, purpose], index) => {
+  const curated = index >= expanded.curatedEnglishRange[0] && index < expanded.curatedEnglishRange[1]
+  return {
+    id: `expanded-${index + 1}`, language: language as Language, term, reading, pronunciation, meaning, partOfSpeech,
+    example, exampleTranslation, difficulty: difficulty as Difficulty, topic, purposes: [purpose as StudyPurpose],
+    source: curated ? curatedEnglishSource : expanded.source,
+    reviewStatus: curated ? 'unreviewed' : expanded.reviewStatus,
+    sourceVerification: curated ? 'verified' : 'unverified',
+    version: expanded.version
+  }
+})
 const learningNotes: Record<string, { additionalMeanings: string[]; synonyms: string[] }> = meanings.entries
 const legacy = [...original, ...additions].map(word => ({
   ...word,
-  sourceVerification: 'unverified' as const,
   speechLanguage: word.language === 'en' ? 'en-US' : 'ja-JP',
   ...(word.language === 'en' ? learningNotes[word.term] : undefined),
   ...(word.id === 'seed-6' ? {

@@ -42,6 +42,22 @@ describe('daily study', () => {
     answer(state, plan, true)
     expect(createPlan(state, words, '2026-01-06').assigned).toEqual(plan.assigned)
   })
+  it('assigns newly added English words only to their selected purpose and level', () => {
+    const state = newState()
+    const pool = words.filter(word => Number(word.id.replace('expanded-', '')) > 90 && word.id.startsWith('expanded-'))
+    state.settings.dailyGoal = 5
+    state.settings.difficulty = 'beginner'
+    state.settings.purpose = 'conversation'
+    const basic = createPlan(state, pool, '2026-01-05')
+    expect(basic.assigned).toHaveLength(5)
+    expect(basic.assigned.every(id => pool.find(word => word.id === id)?.difficulty === 'beginner')).toBe(true)
+    state.settings.difficulty = 'intermediate'
+    state.settings.purpose = 'exam'
+    const exam = createPlan(state, pool, '2026-01-05')
+    expect(exam.assigned).toHaveLength(5)
+    expect(exam.assigned.every(id => pool.find(word => word.id === id)?.purposes?.includes('exam'))).toBe(true)
+    expect(exam.assigned.some(id => basic.assigned.includes(id))).toBe(false)
+  })
   it('assigns Korean words without mixing them into existing English plans', async () => {
     vi.stubGlobal('document', { baseURI: 'https://example.test/' })
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => koreanCollection })))

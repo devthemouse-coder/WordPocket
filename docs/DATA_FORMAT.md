@@ -4,7 +4,11 @@
 
 `src/data/expanded.json`은 같은 형식에 마지막 학습 목적 필드(`exam`, `conversation`, `business`)를 추가합니다. 기존 `seed-*` ID는 그대로 유지하고 추가 자료는 별도 `expanded-*` ID를 사용합니다. 두 파일 모두 기존 행의 순서를 바꾸거나 삭제하면 안 됩니다. `src/data/meanings.json`은 일부 영어 단어의 추가 뜻과 관련 표현을 별도로 보관합니다.
 
-기존 두 파일의 자료는 AI 생성 원문과 예문이며 `unverified`입니다. 사전 검증을 거치지 않았고 검증된 사전 자료나 실제 기출로 표시해서는 안 됩니다. 목적 분류는 학습 편의를 위한 분류입니다. 새 자료는 라이선스와 출처, 검토 상태 및 버전을 명시하세요.
+`words.json` 전체와 `expanded.json`의 최초 90개 행은 AI 생성 원문과 예문이며 `unverified`입니다. 사전 검증을 거치지 않았고 검증된 사전 자료나 실제 기출로 표시해서는 안 됩니다. 목적 분류는 학습 편의를 위한 분류입니다. 새 자료는 라이선스와 출처, 검토 상태 및 버전을 명시하세요.
+
+`expanded-91`부터 `expanded-324`까지의 영어 항목 234개는 기존 행을 유지한 채 추가한 별도 출처의 자료입니다. 표제어 후보는 LexiCore-5000 v1.0.0 (LexiCore maintainers, [원본 및 이력](https://github.com/X-Trivle/LexiCore/tree/47460d26346380cc2bfcd399699cad6c391d8412), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), [출처 고지](https://github.com/X-Trivle/LexiCore/blob/47460d26346380cc2bfcd399699cad6c391d8412/NOTICE.md))에서 선별했습니다. 빈도 근거는 FineWeb, FineWeb-Edu, Wikipedia 20231101.en, OPUS-OpenSubtitles 2024 및 Common Crawl CC-MAIN-2026-34의 집계이며, 이 앱은 빈도순이나 원본 순위를 표시하지 않습니다. 한국어 뜻은 Masato Hagiwara와 기여자의 [CC-KEDICT](https://github.com/mhagiwara/cc-kedict/tree/625a7556e7579d415727358d5b6e873aa5a50338) 및 [영어 Wiktionary 기여자](https://en.wiktionary.org/) 자료([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/))와 대조해 간결하게 수정했습니다. 이 234개 항목의 수정된 뜻과 분류는 CC BY-SA 3.0으로 제공합니다. 원본에서 후보를 추리고 뜻과 순서를 변경했으며 예문은 포함하지 않았습니다.
+
+새 항목 중 133개는 기초·회화, 101개는 중급·입시 대비로 분류했습니다. LexiCore의 CEFR-J 기반 A1/B1 후보와 개별 뜻을 참고한 학습 편의 분류이지, 한국 교육과정·시험 출제 이력이나 공인 난이도를 입증하는 것은 아닙니다. 자동 후보의 오류를 걸러냈으나 독립 사전 검수 전이므로 `unreviewed`이며, 출처 확인과 내용 검수는 별개입니다. 표제어 중복 판정은 NFKC 정규화·공백 제거·영문 소문자화 후 기존 자료 전체와 비교합니다.
 
 `public/data/wikidata-v2-{en,ja,ko}.json`은 2026-12-01에 확인한 [Wikidata Lexemes](https://www.wikidata.org/wiki/Wikidata:Lexicographical_data)의 구조화 어휘에서 선별한 자료입니다. 영어·일본어 어휘의 뜻은 한국어, 한국어 어휘의 뜻은 영어입니다. 각각의 어휘와 연결된 어휘가 같은 Wikidata 개념(P5137)에 연결된 사실을 이용하여 단어 쌍을 구성한 것이며, 공식 번역 목록이나 검수된 사전이 아닙니다. 뜻이 문맥에 따라 맞지 않을 수 있습니다. 출처 확인과 어휘 검수는 별개이며 항목은 모두 `unreviewed`입니다. 난이도·주제·목적은 미분류이며 예문을 생성하지 않습니다.
 
