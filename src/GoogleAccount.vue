@@ -44,7 +44,10 @@ async function prepare() {
       setAutoSignIn(true)
       emit('signedIn', next)
       error.value = undefined
-      if (!next.hasDriveAccess() && navigator.userActivation?.isActive) void connect()
+      if (!next.hasDriveAccess()) {
+        if (navigator.userActivation?.isActive && !pending.value) void connect()
+        else error.value = 'googleDriveActionRequired'
+      }
     }, () => { if (mounted && currentGeneration === generation) { clearTimeout(restoreTimer); restoring.value = false; error.value = 'googleIdentityError' } }, automatic, props.profile?.subject)
     if (automatic) {
       restoring.value = true

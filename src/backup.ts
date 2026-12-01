@@ -58,6 +58,16 @@ const envelope = z.object({
 export function exportBackup(state: State): string {
   return JSON.stringify({ format: 'wordpocket-backup', backupVersion: 1, exportedAt: new Date().toISOString(), state }, null, 2)
 }
+
+export function backupFilename(mode: 'local' | 'account', subject?: string, now = new Date()): string {
+  const pad = (value: number, length = 2) => String(value).padStart(length, '0')
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const time = `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}-${pad(now.getMilliseconds(), 3)}`
+  const identifier = mode === 'account' ? subject?.replace(/[^a-zA-Z0-9]/g, '').slice(-6) : undefined
+  const suffix = identifier ? `-${identifier}` : ''
+  return `wordpocket-${mode}${suffix}-${date}_${time}.json`
+}
+
 export function parseBackup(text: string): State {
   const value: unknown = JSON.parse(text)
   return envelope.parse(value).state

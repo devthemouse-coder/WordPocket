@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { DriveError, GoogleDriveService } from './googleDrive'
-import { createSyncEvent, exportEvent, findHeads, parseEvent, unionEvents, type SyncEvent } from './syncEvents'
+import { createSyncEvent, exportEvent, findHeads, mergeHeads, parseEvent, unionEvents, type SyncEvent } from './syncEvents'
 import { getDeviceId, loadAccount, saveAccount, type AccountData } from './storage'
 import type { State } from './types'
 
@@ -35,9 +35,26 @@ export async function syncAccount(subject: string, token: string, localState: St
   if (!events.length) events = [await stage('eventCreate', async () => createSyncEvent(localState, await getDeviceId(), []))]
 
   // Validate the full graph before uploading or changing the cached account.
-  const heads = await stage('history', () => findHeads(events))
+  let heads = await stage('history', () => findHeads(events))
+  if (heads.length > 1) {
+    const merge = await stage('history', () => mergeHeads(events))
+    if (merge) {
+      const event = await stage('eventCreate', async () => createSyncEvent(merge.state, await getDeviceId(), merge.parents))
+      events = unionEvents(events, [event])
+      heads = [event]
+    }
+  }
   const remoteIds = new Set(remoteEvents.map(event => event.id))
-  for (const event of events) {
+  const byId = new Map(events.map(event => [event.id, event]))
+  const uploadOrder: SyncEvent[] = [], visited = new Set<string>()
+  const visit = (event: SyncEvent): void => {
+    if (visited.has(event.id)) return
+    visited.add(event.id)
+    for (const parent of event.parents) visit(byId.get(parent)!)
+    uploadOrder.push(event)
+  }
+  for (const event of events) visit(event)
+  for (const event of uploadOrder) {
     if (!remoteIds.has(event.id)) await stage('upload', () => drive.createEvent(event.id, exportEvent(event)))
   }
   const account: AccountData = {

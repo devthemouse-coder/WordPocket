@@ -1,10 +1,15 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { exportBackup, parseBackup } from './backup'
+import { backupFilename, exportBackup, parseBackup } from './backup'
 import { hasRestorePoint, loadState, restoreState, saveState, undoRestore } from './storage'
 import { newState } from './study'
 
 describe('local backup', () => {
+  it('names backups with local time and mode without exposing the full account id', () => {
+    const time = new Date(2026, 4, 6, 7, 8, 9, 123)
+    expect(backupFilename('local', undefined, time)).toBe('wordpocket-local-2026-05-06_07-08-09-123.json')
+    expect(backupFilename('account', '123456789012345', time)).toBe('wordpocket-account-012345-2026-05-06_07-08-09-123.json')
+  })
   it('round trips a legacy state without optional fields', () => {
     const state = newState()
     delete state.settings.purpose

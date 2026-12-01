@@ -4,7 +4,7 @@ import { createSyncEvent, exportEvent, parseEvent } from './syncEvents'
 import { loadAccount, loadState, saveState } from './storage'
 import { newState } from './study'
 
-const remote = vi.hoisted(() => ({ files: [] as { id: string; name: string; content: string }[], fail: false }))
+const remote = vi.hoisted(() => ({ files: [] as { id: string; name: string; content: string }[], fail: false, failAfter: -1 }))
 vi.mock('./googleDrive', async importOriginal => ({
   ...await importOriginal<typeof import('./googleDrive')>(),
   GoogleDriveService: class {
@@ -14,6 +14,8 @@ vi.mock('./googleDrive', async importOriginal => ({
     }
     async createEvent(id: string, content: string) {
       if (remote.fail) throw new Error('offline')
+      if (remote.failAfter === 0) throw new Error('interrupted upload')
+      if (remote.failAfter > 0) remote.failAfter--
       remote.files.push({ id: crypto.randomUUID(), name: `wordpocket-event-${id}.json`, content })
     }
   }
@@ -21,7 +23,7 @@ vi.mock('./googleDrive', async importOriginal => ({
 import { recordAccountState, syncAccount } from './syncService'
 
 describe('account sync', () => {
-  beforeEach(() => { remote.files = []; remote.fail = false })
+  beforeEach(() => { remote.files = []; remote.fail = false; remote.failAfter = -1 })
 
   it('initializes an empty account from local data without modifying the local state', async () => {
     const local = newState()
@@ -44,7 +46,50 @@ describe('account sync', () => {
     expect(remote.files).toHaveLength(1)
   })
 
-  it('preserves both branches for simultaneous offline changes without merging', async () => {
+  it('merges offline account branches, uploads the merge and does not mix in local mode', async () => {
+    const subjectA = crypto.randomUUID(), subjectB = crypto.randomUUID()
+    const initial = newState()
+    const a = await syncAccount(subjectA, 'token', initial)
+    const b = await syncAccount(subjectB, 'token', initial)
+    const first = newState(), second = newState(), local = newState()
+    first.records.a = { attempts: 1, remembered: 1, lastStudied: '2026-01-01', favorite: false }
+    second.records.b = { attempts: 1, remembered: 0, lastStudied: '2026-01-02', favorite: false }
+    local.settings.language = 'ko'
+    await recordAccountState(subjectA, a.account, first)
+    await recordAccountState(subjectB, b.account, second)
+    await syncAccount(subjectA, 'token', initial)
+    const result = await syncAccount(subjectB, 'token', local)
+    expect(result.conflicts).toEqual([])
+    const merged = result.account.events.find(event => event.id === result.account.head)!
+    expect(merged.parents).toHaveLength(2)
+    expect(merged.state.records).toEqual({ ...first.records, ...second.records })
+    expect(merged.state.settings.language).toBe('en')
+    expect(remote.files).toHaveLength(4)
+    const repeated = await syncAccount(subjectA, 'token', local)
+    expect(repeated.account.head).toBe(merged.id)
+    expect(repeated.conflicts).toEqual([])
+    expect(remote.files).toHaveLength(4)
+  })
+
+  it('uploads and retains both conflicting branches without creating a merge', async () => {
+    const subjectA = crypto.randomUUID(), subjectB = crypto.randomUUID()
+    const initial = newState()
+    const a = await syncAccount(subjectA, 'token', initial)
+    const b = await syncAccount(subjectB, 'token', initial)
+    const first = newState(), second = newState()
+    first.settings.language = 'ja'
+    second.settings.language = 'ko'
+    await recordAccountState(subjectA, a.account, first)
+    await recordAccountState(subjectB, b.account, second)
+    await syncAccount(subjectA, 'token', initial)
+    const result = await syncAccount(subjectB, 'token', initial)
+    expect(result.conflicts).toHaveLength(2)
+    expect(result.conflicts.map(event => event.state.settings.language).sort()).toEqual(['ja', 'ko'])
+    expect(remote.files).toHaveLength(3)
+    expect((await loadAccount(subjectB))?.events).toHaveLength(3)
+  })
+
+  it('uploads parents before a merge and recovers from interrupted uploads', async () => {
     const subjectA = crypto.randomUUID(), subjectB = crypto.randomUUID()
     const initial = newState()
     const a = await syncAccount(subjectA, 'token', initial)
@@ -55,12 +100,16 @@ describe('account sync', () => {
     await recordAccountState(subjectA, a.account, first)
     await recordAccountState(subjectB, b.account, second)
     await syncAccount(subjectA, 'token', initial)
-    const result = await syncAccount(subjectB, 'token', initial)
-    expect(result.conflicts).toHaveLength(2)
-    expect(result.conflicts.map(event => event.state.settings.language)).toContain('ja')
-    expect(result.conflicts.map(event => event.state.settings.dailyGoal)).toContain(3)
+    remote.failAfter = 1
+    await expect(syncAccount(subjectB, 'token', initial)).rejects.toMatchObject({ stage: 'upload' })
     expect(remote.files).toHaveLength(3)
-    expect((await loadAccount(subjectB))?.events).toHaveLength(3)
+    expect(remote.files.map(file => parseEvent(file.content).parents.length).sort()).toEqual([0, 1, 1])
+    remote.failAfter = -1
+    const result = await syncAccount(subjectB, 'token', initial)
+    expect(result.conflicts).toEqual([])
+    const merged = result.account.events.find(event => event.id === result.account.head)!
+    expect(merged.state.settings).toMatchObject({ language: 'ja', dailyGoal: 3 })
+    expect(remote.files).toHaveLength(4)
   })
 
   it('does not seed, overwrite, or delete data after a network failure', async () => {

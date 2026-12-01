@@ -5,7 +5,7 @@ import GoogleAccount from './GoogleAccount.vue'
 import { loadCachedAccount, readModePreference, writeModePreference, type ModePreference } from './accountMode'
 import { autoSignInEnabled, type GoogleAuthService } from './googleAuth'
 import { DriveError } from './googleDrive'
-import { exportBackup, parseBackup } from './backup'
+import { backupFilename, exportBackup, parseBackup } from './backup'
 import { loadLanguage, words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
 import { hasRestorePoint, loadAccount, loadLocalAccountProfile, loadState, restoreState, saveAccount, saveLocalAccountProfile, saveState, undoRestore, type AccountData, type LocalAccountProfile } from './storage'
@@ -480,7 +480,7 @@ function downloadBackup() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `wordpocket-${localDate()}.json`
+    link.download = backupFilename(accountMode.value ? 'account' : 'local', accountSubject.value)
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     backupMessage.value = 'backupDownloaded'
