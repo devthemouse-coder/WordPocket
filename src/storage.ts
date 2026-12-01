@@ -195,3 +195,40 @@ export async function getDeviceId(): Promise<string> {
     })
   } finally { db.close() }
 }
+
+export async function loadFirebaseConsent(uid: string): Promise<boolean> {
+  const key = firebaseConsentKey(uid)
+  const db = await openDb()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('app', 'readonly')
+      const request = tx.objectStore('app').get(key)
+      request.onsuccess = () => {
+        if (request.result !== undefined && request.result !== true) { reject(new Error('Invalid Firebase consent')); return }
+        resolve(request.result === true)
+      }
+      request.onerror = () => reject(request.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally { db.close() }
+}
+
+export async function saveFirebaseConsent(uid: string, enabled: boolean): Promise<void> {
+  const key = firebaseConsentKey(uid)
+  const db = await openDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('app', 'readwrite')
+      if (enabled) tx.objectStore('app').put(true, key)
+      else tx.objectStore('app').delete(key)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally { db.close() }
+}
+
+function firebaseConsentKey(uid: string): string {
+  if (!uid || uid.length > 128 || uid.includes('/')) throw new Error('Invalid Firebase UID')
+  return `firebaseConsent:${uid}`
+}

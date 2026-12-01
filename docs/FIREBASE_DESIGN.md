@@ -7,10 +7,11 @@
 - **의도:** 명시적 동의를 받은 계정에 한해 로컬 학습 이력을 보존하면서 Firebase 동기화를 추가합니다.
 - **확인 및 결정:** 최신 main과 `AGENTS.md`를 확인했습니다. 기존 이벤트는 변경별 작업이 아닌 전체 스냅샷이므로 삭제 의도를 언제나 복원할 수 없고, 동시 충돌을 모두 안전하게 합칠 수 없습니다. 기존 Drive 경로와 IndexedDB 원본은 그대로 둡니다.
 - **진행:** `.env.example`과 Pages 빌드에 Firebase 웹 설정 변수 네 개를 준비했습니다. 이 변수들은 현재 사용되지 않으며 Firebase 인증이나 동기화를 활성화하지 않습니다.
+- **인증 기반:** 명시적 빌드 플래그와 필수 설정 검사, Firebase Auth LOCAL 영속 세션·Google 팝업·로그아웃 및 UID별 로컬 동의 저장 함수를 추가했습니다. 앱 UI와 동기화에는 아직 연결하지 않았습니다.
 - **미완료:** 동의 UI·UID 확인·마이그레이션·양방향 동기화·클라우드 삭제는 구현되지 않았습니다. 미완성 상태를 배포하지 않았습니다.
 - **검증:** 기존 단위 테스트 78개, 연산 이력 단위 테스트 5개, Firestore 에뮬레이터 규칙 테스트 및 config 없는 빌드는 통과했습니다. 실제 Firebase 프로젝트, Google 계정 및 다중 기기 검증은 수행하지 않았습니다.
 
-웹 앱의 공개 설정에서 `apiKey`, `authDomain`, `projectId`, `appId`를 각각 `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`에 설정하도록 준비했습니다. GitHub Actions에서는 같은 이름의 repository variables를 사용합니다. 이 값은 공개 클라이언트 식별 설정이며 서비스 계정 키, OAuth Client Secret이나 Refresh Token을 넣어서는 안 됩니다. 실제 프로젝트 생성, Google 공급자 활성화, 승인 도메인 설정, Firestore 생성 및 규칙 배포는 아직 수행되지 않았습니다.
+웹 앱의 공개 설정에서 `apiKey`, `authDomain`, `projectId`, `appId`를 각각 `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`에 설정하도록 준비했습니다. 별도 `VITE_FIREBASE_SYNC_ENABLED=true` 플래그도 필요하며 기본은 꺼짐입니다. GitHub Actions에서는 같은 이름의 repository variables를 사용합니다. 이 값은 공개 클라이언트 식별 설정이며 서비스 계정 키, OAuth Client Secret이나 Refresh Token을 넣어서는 안 됩니다. 실제 프로젝트 생성, Google 공급자 활성화, 승인 도메인 설정, Firestore 생성 및 규칙 배포는 아직 수행되지 않았습니다.
 
 ### 프로젝트 준비 절차
 
@@ -64,7 +65,7 @@ Firestore 데이터는 사용자가 명시적으로 삭제하기 전까지 보�
 
 ## 보안 규칙
 
-`firestore.rules`는 `users/{uid}/events/{id}`와 `users/{uid}/chunks/{id}`에 대해 인증 UID 소유권과 크기를 검사하고 기존 문서의 변경을 거부하며, 소유자의 명시적 삭제를 허용합니다. 내용의 의미와 인과 관계는 클라이언트 검증이 필요합니다. 에뮬레이터에서 접근 허용·거부를 테스트했으나 운영 배포 및 별도 보안 검토는 하지 않았습니다. 아래는 소유권 경계를 설명하는 이전 **설계 예시**이며 실제 규칙이 아닙니다.
+`firestore.rules`는 `users/{uid}/events/{id}`와 `users/{uid}/chunks/{id}`에 대해 인증 UID 소유권과 크기를 검사하고 기존 문서의 변경을 거부하며, 소유자의 명시적 삭제를 허용합니다. 사용자 제어 문서의 활성 상태와 세대가 일치할 때만 새 문서를 허용해 삭제 중 이전 기기의 재업로드를 막도록 준비했습니다. 삭제 기능과 클라이언트 간 제어 프로토콜은 아직 구현되지 않았습니다. 내용의 의미와 인과 관계는 클라이언트 검증이 필요합니다. 에뮬레이터에서 접근 허용·거부를 테스트했으나 운영 배포 및 별도 보안 검토는 하지 않았습니다. 아래는 소유권 경계를 설명하는 이전 **설계 예시**이며 실제 규칙이 아닙니다.
 
 ```text
 rules_version = '2';

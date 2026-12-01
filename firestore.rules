@@ -6,11 +6,24 @@ service cloud.firestore {
     }
 
     function validDocument() {
-      return request.resource.data.keys().hasOnly(['payload'])
-        && request.resource.data.keys().hasAll(['payload'])
+      return request.resource.data.keys().hasOnly(['payload', 'generation'])
+        && request.resource.data.keys().hasAll(['payload', 'generation'])
         && request.resource.data.payload is string
         && request.resource.data.payload.size() > 0
-        && request.resource.data.payload.size() <= 800000;
+        && request.resource.data.payload.size() <= 800000
+        && request.resource.data.generation is string
+        && request.resource.data.generation == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.generation
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.enabled == true;
+    }
+
+    match /users/{uid} {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid)
+        && request.resource.data.keys().hasOnly(['generation', 'enabled'])
+        && request.resource.data.keys().hasAll(['generation', 'enabled'])
+        && request.resource.data.generation is string
+        && request.resource.data.generation.matches('^[a-zA-Z0-9_-]{1,128}$')
+        && request.resource.data.enabled is bool;
     }
 
     match /users/{uid}/{collection}/{entryId} {
