@@ -13,6 +13,7 @@ import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from 
 import { recordAccountState, syncAccount, SyncStageError } from './syncService'
 import { parseRoute, routeHash, type Page, type Purpose, type Route, type WordFilter } from './navigation'
 import { answer, createPlan, localDate, markFromNotebook, newState, planKey, streak } from './study'
+import { matchesWordFilter } from './wordbook'
 import type { Difficulty, Language, PersonalNotes, Settings, State, Word } from './types'
 
 const state = ref<State>(newState())
@@ -71,13 +72,15 @@ let reconcilingProfile = false
 let syncTimer: number | undefined
 const date = ref(localDate())
 const t = (key: TranslationKey) => translate(state.value.settings.uiLanguage, key)
+const languageLabel = (language: Language) => language === 'en' ? 'ENGLISH' : language === 'ja' ? '日本語' : '한국어'
+const wikidataSourceUrl = (word: Word) => /^https:\/\/www\.wikidata\.org\/wiki\/Lexeme:L\d+$/.test(word.sourceUrl ?? '') ? word.sourceUrl : undefined
 const allWords = computed(() => [...seedWords, ...state.value.customWords])
 const key = computed(() => planKey(date.value, state.value.settings.language))
 const plan = computed(() => state.value.plans[key.value])
 const preview = computed(() => plan.value ?? createPlan(state.value, allWords.value, date.value))
 const current = computed(() => allWords.value.find(w => w.id === plan.value?.queue[0]))
 const listedWords = computed(() => allWords.value.filter(w => w.language === state.value.settings.language &&
-  (filter.value === 'all' || (filter.value === 'favorite' ? state.value.records[w.id]?.favorite : state.value.records[w.id]?.attempts))))
+  matchesWordFilter(filter.value, state.value.records[w.id])))
 const notebookWords = computed(() => {
   const result = allWords.value.filter(w => w.language === notebookLanguage.value &&
     (purpose.value === 'all' || w.purposes?.includes(purpose.value)) &&
@@ -483,7 +486,7 @@ function speak(word: Word) {
   if (!('speechSynthesis' in window) || !('SpeechSynthesisUtterance' in window)) { speechError.value = true; return }
   try {
     const utterance = new SpeechSynthesisUtterance(word.term)
-    utterance.lang = word.speechLanguage ?? (word.language === 'en' ? 'en-US' : 'ja-JP')
+    utterance.lang = word.speechLanguage ?? (word.language === 'en' ? 'en-US' : word.language === 'ja' ? 'ja-JP' : 'ko-KR')
     utterance.onerror = () => { speechError.value = true }
     window.speechSynthesis.cancel()
     window.speechSynthesis.speak(utterance)
@@ -595,7 +598,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
     <main>
       <p v-if="preferenceError" class="alert" role="alert">{{ t('modePreferenceError') }}</p>
       <p v-if="profileError" class="alert" role="alert">{{ t('profileStorageError') }}</p>
-      <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('syncPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
+      <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('accountProgressPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <div v-if="loading" class="message">{{ t('loading') }}</div>
       <div v-else-if="storageError" class="alert" role="alert">
         {{ t('storageError') }} <button class="text-button" @click="load">{{ t('retry') }}</button>
@@ -604,7 +607,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
         <section v-if="page === 'home'" class="home">
           <div class="hero"><span class="eyebrow">YOUR LITTLE WORD NOTEBOOK</span><h1>{{ t('greeting') }}</h1><p>{{ t('intro') }}</p><span class="date">{{ date }}</span></div>
           <div class="dashboard card">
-            <div class="section-heading"><div><span class="eyebrow">{{ state.settings.language === 'en' ? 'ENGLISH' : '日本語' }}</span><h2>{{ t('today') }}</h2></div><span class="pill">{{ preview.assigned.length }} {{ t('cards') }}</span></div>
+            <div class="section-heading"><div><span class="eyebrow">{{ languageLabel(state.settings.language) }}</span><h2>{{ t('today') }}</h2></div><span class="pill">{{ preview.assigned.length }} {{ t('cards') }}</span></div>
             <div class="progress-label"><span>{{ t('progress') }}</span><strong>{{ preview.completed.length }} / {{ preview.assigned.length }}</strong></div>
             <div class="progress-track"><div :style="{ width: `${preview.assigned.length ? preview.completed.length / preview.assigned.length * 100 : 0}%` }"></div></div>
             <div class="stats"><div><strong>{{ state.settings.dailyGoal }}</strong><span>{{ t('goal') }}</span></div><div><strong>{{ preview.assigned.length - preview.completed.length }}</strong><span>{{ t('remaining') }}</span></div><div><strong>{{ streak(state.studyDates) }}<small> {{ t('days') }}</small></strong><span>{{ t('streak') }}</span></div></div>
@@ -618,10 +621,11 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
           <span class="eyebrow">MAKE IT YOURS</span><h1>{{ t('setup') }}</h1><p class="muted">{{ t('setupDesc') }}</p>
           <form class="card form" @submit.prevent="saveSettings">
             <label>{{ t('uiLanguage') }}<select v-model="draft.uiLanguage"><option value="ko">한국어</option><option value="en">English</option><option value="ja">日本語</option></select></label>
-            <label>{{ t('learningLanguage') }}<select v-model="draft.language"><option value="en">English</option><option value="ja">日本語</option></select></label>
+            <label>{{ t('learningLanguage') }}<select v-model="draft.language"><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>
+            <p class="hint">{{ t('unclassifiedNote') }} {{ t('koreanMeaningNote') }}</p>
             <label>{{ t('purpose') }}<select v-model="draft.purpose"><option value="all">{{ t('all') }}</option><option value="exam">{{ t('exam') }}</option><option value="conversation">{{ t('conversation') }}</option><option value="business">{{ t('business') }}</option></select></label>
             <div class="form-row"><label>{{ t('dailyGoal') }}<input v-model.number="draft.dailyGoal" type="number" min="1" max="30" required></label><label>{{ t('duration') }}<input v-model.number="draft.duration" type="number" min="1" max="365" required></label></div>
-            <div class="form-row"><label>{{ t('difficulty') }}<select v-model="draft.difficulty"><option value="all">{{ t('all') }}</option><option value="beginner">{{ t('beginner') }}</option><option value="intermediate">{{ t('intermediate') }}</option></select></label>
+            <div class="form-row"><label>{{ t('difficulty') }}<select v-model="draft.difficulty"><option value="all">{{ t('all') }}</option><option value="beginner">{{ t('beginner') }}</option><option value="intermediate">{{ t('intermediate') }}</option><option value="unspecified">{{ t('unspecified') }}</option></select></label>
               <label>{{ t('topic') }}<select v-model="draft.topic"><option value="all">{{ t('all') }}</option><option v-for="topic in topics" :key="topic" :value="topic">{{ t(topic) }}</option></select></label></div>
             <p class="hint">{{ t('planNote') }} {{ t('goalNote') }}</p>
             <h2>{{ t('appearance') }}</h2>
@@ -683,10 +687,10 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
           <button class="back" @click="goBack('home')">← {{ t('back') }}</button>
           <div class="section-heading"><div><span class="eyebrow">STUDY TIME</span><h1>{{ t('today') }}</h1></div><span class="pill">{{ plan?.completed.length }} / {{ plan?.assigned.length }}</span></div>
           <div v-if="current" class="flashcard card">
-            <div class="flash-top"><span>{{ current.language === 'en' ? 'ENGLISH' : '日本語' }}</span><button class="star" :aria-label="t('favorite')" :aria-pressed="!!state.records[current.id]?.favorite" @click="toggleFavorite(current)">{{ state.records[current.id]?.favorite ? '★' : '☆' }}</button></div>
+            <div class="flash-top"><span>{{ languageLabel(current.language) }}</span><button class="star" :aria-label="t('favorite')" :aria-pressed="!!state.records[current.id]?.favorite" @click="toggleFavorite(current)">{{ state.records[current.id]?.favorite ? '★' : '☆' }}</button></div>
             <div class="word-main"><h2 :lang="current.language">{{ current.term }}</h2><p v-if="current.reading">{{ current.reading }}</p><p class="muted">{{ current.pronunciation }}</p><button class="sound" @click="speak(current)">◖)) {{ t('listen') }}</button></div>
             <button class="reveal" @click="revealed = !revealed">{{ revealed ? t('hide') : t('show') }}</button>
-            <div v-if="revealed" class="answer"><strong>{{ current.meaning }}</strong><span>{{ current.partOfSpeech }}</span><p>{{ current.example }}</p><p class="muted">{{ current.exampleTranslation }}</p></div>
+            <div v-if="revealed" class="answer"><strong>{{ current.meaning }}</strong><span>{{ current.partOfSpeech }}<template v-if="current.meaningLanguage === 'en'"> · {{ t('englishMeaning') }}</template></span><p v-if="current.example">{{ current.example }}</p><p v-if="current.exampleTranslation" class="muted">{{ current.exampleTranslation }}</p></div>
             <button class="text-button" @click="openDetail(current)">{{ t('detail') }} →</button>
           </div>
           <p v-if="speechError" class="alert" role="alert">{{ t('speechError') }}</p>
@@ -694,9 +698,9 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
           <div v-else class="card completion"><div class="completion-icon">✓</div><h2>{{ plan?.assigned.length ? t('complete') : t('noWords') }}</h2><p v-if="plan?.assigned.length">{{ t('completeDesc') }}</p><button class="primary" @click="go('home')">{{ t('home') }}</button></div>
         </section>
         <section v-else-if="page === 'words'" class="narrow">
-          <span class="eyebrow">MY WORDS</span><h1>{{ t('words') }}</h1>
-          <div class="filters"><button :class="{ selected: filter === 'all' }" @click="setFilter('all')">{{ t('allWords') }}</button><button :class="{ selected: filter === 'favorite' }" @click="setFilter('favorite')">{{ t('favorites') }}</button><button :class="{ selected: filter === 'studied' }" @click="setFilter('studied')">{{ t('studied') }}</button></div>
-          <div class="word-list card"><p v-if="!listedWords.length" class="muted">{{ t('empty') }}</p><button v-for="word in listedWords" :key="word.id" class="word-row" @click="openDetail(word)"><span><strong :lang="word.language">{{ word.term }}</strong><small>{{ word.reading || word.pronunciation }} · {{ word.meaning }}</small></span><span>{{ state.records[word.id]?.favorite ? '★' : '' }} ›</span></button></div>
+          <span class="eyebrow">MY WORDS</span><h1>{{ t('words') }}</h1><p v-if="state.settings.language === 'ko'" class="hint">{{ t('koreanMeaningNote') }}</p>
+          <div class="filters"><button :class="{ selected: filter === 'all' }" @click="setFilter('all')">{{ t('allWords') }}</button><button :class="{ selected: filter === 'unstudied' }" @click="setFilter('unstudied')">{{ t('unstudiedOnly') }}</button><button :class="{ selected: filter === 'favorite' }" @click="setFilter('favorite')">{{ t('favorites') }}</button><button :class="{ selected: filter === 'studied' }" @click="setFilter('studied')">{{ t('studied') }}</button></div>
+          <div class="word-list card"><p v-if="!listedWords.length" class="muted">{{ t('empty') }}</p><button v-for="word in listedWords" :key="word.id" class="word-row" @click="openDetail(word)"><span><strong :lang="word.language">{{ word.term }}</strong><small><template v-if="word.reading || word.pronunciation">{{ word.reading || word.pronunciation }} · </template>{{ word.meaning }}</small></span><span>{{ state.records[word.id]?.favorite ? '★' : '' }} ›</span></button></div>
         </section>
         <section v-else-if="page === 'notebook'" class="notebook">
           <span class="eyebrow">POCKET NOTEBOOK</span><h1>{{ t('notebook') }}</h1><p class="muted">{{ t('notebookIntro') }}</p>
@@ -704,18 +708,18 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <button v-for="item in (['all', 'exam', 'conversation', 'business'] as const)" :key="item" :class="{ selected: purpose === item }" :aria-pressed="purpose === item" @click="setPurpose(item)">{{ t(item) }}</button>
           </div></div>
           <div class="notebook-options">
-            <label>{{ t('learningLanguage') }}<select v-model="notebookLanguage" @change="updateNotebookFilters"><option value="en">English</option><option value="ja">日本語</option></select></label>
-            <label>{{ t('difficulty') }}<select v-model="notebookDifficulty" @change="updateNotebookFilters"><option value="all">{{ t('all') }}</option><option value="beginner">{{ t('beginner') }}</option><option value="intermediate">{{ t('intermediate') }}</option></select></label>
+            <label>{{ t('learningLanguage') }}<select v-model="notebookLanguage" @change="updateNotebookFilters"><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label>
+            <label>{{ t('difficulty') }}<select v-model="notebookDifficulty" @change="updateNotebookFilters"><option value="all">{{ t('all') }}</option><option value="beginner">{{ t('beginner') }}</option><option value="intermediate">{{ t('intermediate') }}</option><option value="unspecified">{{ t('unspecified') }}</option></select></label>
             <label>{{ t('topic') }}<select v-model="notebookTopic" @change="updateNotebookFilters"><option value="all">{{ t('all') }}</option><option v-for="topic in topics" :key="topic" :value="topic">{{ t(topic) }}</option></select></label>
             <label>{{ t('display') }}<select v-model="displayMode"><option value="both">{{ t('showBoth') }}</option><option value="word">{{ t('wordOnly') }}</option><option value="meaning">{{ t('meaningOnly') }}</option></select></label>
             <label>{{ t('fontSize') }}<select v-model="notebookSize"><option value="small">{{ t('small') }}</option><option value="medium">{{ t('medium') }}</option><option value="large">{{ t('large') }}</option></select></label>
             <label>{{ t('rowSpacing') }}<select v-model="spacing"><option value="compact">{{ t('compact') }}</option><option value="relaxed">{{ t('relaxed') }}</option></select></label>
           </div>
           <div class="notebook-actions"><span>{{ t('order') }}:</span><button :class="{ selected: !shuffled }" @click="shuffled = false">{{ t('ordered') }}</button><button :class="{ selected: shuffled }" @click="shuffleWords">{{ shuffled ? t('shuffle') : t('random') }}</button></div>
-          <p class="hint">{{ t('notebookNote') }} {{ t('disclaimer') }}</p>
+          <p class="hint">{{ t('notebookNote') }} {{ t('mixedSourcesNote') }} {{ t('unclassifiedNote') }} <template v-if="notebookLanguage === 'ko'">{{ t('koreanMeaningNote') }}</template></p>
           <button class="secondary" :disabled="busy || !notebookWords.length" @click="studyNotebook">{{ t('notebookStudy') }}</button><p class="hint">{{ t('notebookStudyNote') }}</p>
           <div class="notebook-paper card">
-            <div class="notebook-heading"><strong>{{ notebookLanguage === 'en' ? 'ENGLISH' : '日本語' }}</strong><span>{{ t('notebookCount') }} {{ notebookWords.length }}</span></div>
+            <div class="notebook-heading"><strong>{{ languageLabel(notebookLanguage) }}</strong><span>{{ t('notebookCount') }} {{ notebookWords.length }}</span></div>
             <p v-if="!notebookWords.length" class="muted">{{ t('empty') }}</p>
             <div v-else class="notebook-grid" :data-size="notebookSize" :data-spacing="spacing">
               <div v-for="word in notebookWords" :key="word.id" class="notebook-entry">
@@ -730,10 +734,10 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
         </section>
         <section v-else-if="page === 'detail' && selected" class="narrow">
           <button class="back" @click="goBack('words')">← {{ t('back') }}</button>
-          <div class="card details"><div class="section-heading"><span class="eyebrow">{{ selected.language === 'en' ? 'ENGLISH' : '日本語' }}</span><button class="star" :aria-label="t('favorite')" :aria-pressed="!!state.records[selected.id]?.favorite" @click="toggleFavorite(selected)">{{ state.records[selected.id]?.favorite ? '★' : '☆' }}</button></div>
+          <div class="card details"><div class="section-heading"><span class="eyebrow">{{ languageLabel(selected.language) }}</span><button class="star" :aria-label="t('favorite')" :aria-pressed="!!state.records[selected.id]?.favorite" @click="toggleFavorite(selected)">{{ state.records[selected.id]?.favorite ? '★' : '☆' }}</button></div>
             <h1 :lang="selected.language">{{ selected.term }}</h1><p>{{ selected.reading }} <span class="muted">{{ selected.pronunciation }}</span></p><button class="sound" @click="speak(selected)">◖)) {{ t('listen') }}</button>
             <p v-if="selected.pronunciationIPA">{{ t('pronunciationIpa') }}: {{ selected.pronunciationIPA }}</p>
-            <h2>{{ selected.meaning }}</h2><p class="muted">{{ selected.partOfSpeech }} · {{ t(selected.difficulty) }} · {{ t(selected.topic as TranslationKey) }}</p>
+            <h2>{{ selected.meaning }}</h2><p class="muted"><template v-if="selected.meaningLanguage === 'en'">{{ t('englishMeaning') }} · </template>{{ selected.partOfSpeech }} · {{ t(selected.difficulty) }} · {{ t(selected.topic as TranslationKey) }}</p>
             <div v-if="selected.senses?.length" class="related"><strong>{{ t('meaningDetails') }}</strong>
               <div v-for="(sense, index) in selected.senses" :key="index" class="sense"><p><strong>{{ index + 1 }}. {{ sense.meaning }}</strong> · {{ sense.partOfSpeech }}</p>
                 <p v-if="sense.explanation">{{ sense.explanation }}</p>
@@ -748,10 +752,10 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
               <p v-if="selected.synonyms?.length"><strong>{{ t('synonyms') }}</strong> · {{ selected.synonyms.join(' / ') }}</p>
               <p class="hint">{{ t('relatedNote') }}</p>
             </div>
-            <div class="example"><strong>{{ t('example') }}</strong><p>{{ selected.example }}</p><p class="muted">{{ selected.exampleTranslation }}</p></div>
+            <div v-if="selected.example" class="example"><strong>{{ t('example') }}</strong><p>{{ selected.example }}</p><p class="muted">{{ selected.exampleTranslation }}</p></div>
             <p>{{ state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('attempts') }} {{ state.records[selected.id]?.attempts || 0 }}</p>
             <p>{{ t('status') }}: {{ state.records[selected.id]?.mastery === 'known' ? t('known') : state.records[selected.id]?.mastery === 'again' ? t('needsReview') : state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('nextReview') }}: {{ state.records[selected.id]?.nextReview || t('notScheduled') }}</p>
-            <p class="hint">{{ t('disclaimer') }} <br>{{ selected.source }} · {{ selected.sourceVerification === 'verified' ? t('sourceVerified') : t('sourceUnverified') }} · {{ selected.reviewStatus }} · v{{ selected.version }}</p>
+            <p class="hint">{{ wikidataSourceUrl(selected) ? t('wikidataNote') : t('disclaimer') }} <br><a v-if="wikidataSourceUrl(selected)" :href="wikidataSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ selected.source }}</a><template v-else>{{ selected.source }}</template> · {{ selected.sourceVerification === 'verified' ? t('sourceVerified') : t('sourceUnverified') }} · {{ selected.reviewStatus }} · v{{ selected.version }}</p>
             <form class="notes-form" @submit.prevent="saveNotes(selected)">
               <h2>{{ t('myNotes') }}</h2><p class="hint">{{ t('notesIntro') }}</p>
               <label>{{ t('noteMeanings') }}<textarea v-model="noteDraft.meanings" rows="2" @input="notesSaved = false"></textarea></label>

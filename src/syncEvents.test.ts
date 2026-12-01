@@ -30,6 +30,15 @@ describe('sync events', () => {
     expect(parseArchive(exportArchive([snapshot]))).toEqual([snapshot])
   })
 
+  it('preserves Korean plans and existing word records in sync snapshots', () => {
+    const state = newState()
+    state.settings.language = 'ko'
+    state.records['seed-6'] = { attempts: 1, remembered: 1, lastStudied: '2026-01-01', favorite: true }
+    state.plans['2026-01-01:ko'] = { date: '2026-01-01', language: 'ko', assigned: ['wd-L269907'], queue: ['wd-L269907'], completed: [] }
+    const snapshot = createSyncEvent(state, deviceId)
+    expect(parseEvent(exportEvent(snapshot)).state).toEqual(state)
+  })
+
   it('unions identical IDs once and rejects changed content under an existing ID', () => {
     const first = event('c0a80123-4567-489a-8abc-0123456789a1')
     const same = { ...first, state: { ...first.state } }

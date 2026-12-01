@@ -11,6 +11,13 @@ describe('local backup', () => {
     state.records['seed-1'] = { attempts: 2, remembered: 1, lastStudied: '2026-01-01', favorite: true }
     expect(parseBackup(exportBackup(state))).toEqual(state)
   })
+  it('round trips Korean settings and plans without changing older records', () => {
+    const state = newState()
+    state.settings.language = 'ko'
+    state.records['seed-1'] = { attempts: 2, remembered: 1, lastStudied: '2026-01-01', favorite: true }
+    state.plans['2026-01-01:ko'] = { date: '2026-01-01', language: 'ko', assigned: ['wd-L123'], queue: ['wd-L123'], completed: [] }
+    expect(parseBackup(exportBackup(state))).toEqual(state)
+  })
   it('rejects invalid, newer and inconsistent backups', () => {
     const state = newState()
     const data = JSON.parse(exportBackup(state))

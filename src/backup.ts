@@ -16,9 +16,9 @@ const sense = z.object({
   synonyms: z.array(related).optional(), antonyms: z.array(related).optional(), expressions: z.array(related).optional()
 }).passthrough()
 const word = z.object({
-  id: safeKey, language: z.enum(['en', 'ja']), term: z.string(), reading: z.string(), pronunciation: z.string(),
+  id: safeKey, language: z.enum(['en', 'ja', 'ko']), term: z.string(), reading: z.string(), pronunciation: z.string(),
   meaning: z.string(), partOfSpeech: z.string(), example: z.string(), exampleTranslation: z.string(),
-  difficulty: z.enum(['beginner', 'intermediate']), topic: z.string(), source: z.string(),
+  difficulty: z.enum(['beginner', 'intermediate', 'unspecified']), topic: z.string(), source: z.string(),
   reviewStatus: z.string(), version: z.number().int().nonnegative().safe(),
   purposes: z.array(z.enum(['exam', 'conversation', 'business'])).optional(),
   additionalMeanings: z.array(z.string()).optional(), synonyms: z.array(z.string()).optional(),
@@ -27,7 +27,7 @@ const word = z.object({
   examEvidence: z.array(z.object({ exam: z.string(), year: z.number().int(), reference: z.string() }).passthrough()).optional()
 }).passthrough()
 const plan = z.object({
-  date, language: z.enum(['en', 'ja']), assigned: z.array(safeKey), queue: z.array(safeKey), completed: z.array(safeKey)
+  date, language: z.enum(['en', 'ja', 'ko']), assigned: z.array(safeKey), queue: z.array(safeKey), completed: z.array(safeKey)
 }).passthrough().refine(value => {
   const assigned = new Set(value.assigned), completed = new Set(value.completed)
   return assigned.size === value.assigned.length && completed.size === value.completed.length &&
@@ -39,9 +39,9 @@ const plan = z.object({
 const stateSchema = z.object({
   version: z.literal(1),
   settings: z.object({
-    uiLanguage: z.enum(['ko', 'en', 'ja']), language: z.enum(['en', 'ja']),
+    uiLanguage: z.enum(['ko', 'en', 'ja']), language: z.enum(['en', 'ja', 'ko']),
     dailyGoal: z.number().int().min(1).max(30), duration: z.number().int().min(1).max(365),
-    difficulty: z.enum(['all', 'beginner', 'intermediate']), topic: z.string(),
+    difficulty: z.enum(['all', 'beginner', 'intermediate', 'unspecified']), topic: z.string(),
     purpose: z.enum(['all', 'exam', 'conversation', 'business']).optional(),
     theme: z.enum(['default', 'dark', 'comfortable']), font: z.enum(['system', 'noto-kr', 'pretendard', 'noto-jp']),
     fontSize: z.enum(['small', 'medium', 'large'])

@@ -14,4 +14,15 @@ describe('word collection', () => {
     }
     expect(words.find(word => word.id === 'seed-6')?.additionalMeanings).toContain('예약하다 (동사)')
   })
+  it('uses stable source identifiers for the new language collections', () => {
+    for (const language of ['en', 'ja', 'ko'] as const) {
+      const entries = words.filter(word => word.language === language && word.id.startsWith('wd-'))
+      expect(entries.length).toBeGreaterThanOrEqual(150)
+      expect(new Set(entries.map(word => word.id)).size).toBe(entries.length)
+      expect(entries.every(word => word.reviewStatus === 'unreviewed' && word.difficulty === 'unspecified')).toBe(true)
+      expect(entries.every(word => word.sourceUrl?.endsWith(word.id.slice(3)))).toBe(true)
+    }
+    expect(new Set(words.map(word => word.id)).size).toBe(words.length)
+    expect(words.filter(word => word.language === 'ko').every(word => word.meaningLanguage === 'en')).toBe(true)
+  })
 })

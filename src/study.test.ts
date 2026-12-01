@@ -39,6 +39,18 @@ describe('daily study', () => {
     answer(state, plan, true)
     expect(createPlan(state, words, '2026-01-06').assigned).toEqual(plan.assigned)
   })
+  it('assigns Korean words without mixing them into existing English plans', () => {
+    const state = newState()
+    const english = createPlan(state, words, '2026-01-05')
+    state.plans[planKey(english.date, english.language)] = english
+    state.settings.language = 'ko'
+    const korean = createPlan(state, words, '2026-01-05')
+    expect(korean.assigned).toHaveLength(state.settings.dailyGoal)
+    expect(korean.assigned.every(id => words.find(word => word.id === id)?.language === 'ko')).toBe(true)
+    expect(korean.assigned.some(id => english.assigned.includes(id))).toBe(false)
+    answer(state, korean, true)
+    expect(state.records[korean.completed[0]].attempts).toBe(1)
+  })
   it('counts consecutive local dates including a streak ending yesterday', () => {
     const now = new Date(2026, 0, 5, 12)
     expect(streak(['2026-01-02', '2026-01-03', '2026-01-04'], now)).toBe(3)

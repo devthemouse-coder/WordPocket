@@ -1,6 +1,6 @@
-export type Language = 'en' | 'ja'
+export type Language = 'en' | 'ja' | 'ko'
 export type UiLanguage = 'ko' | 'en' | 'ja'
-export type Difficulty = 'beginner' | 'intermediate'
+export type Difficulty = 'beginner' | 'intermediate' | 'unspecified'
 export type StudyPurpose = 'exam' | 'conversation' | 'business'
 export interface SenseExample { text: string; translation: string }
 export interface RelatedWord { term: string; note?: string }
@@ -36,6 +36,8 @@ export interface Word {
   speechLanguage?: string
   senses?: Sense[]
   sourceVerification?: 'unverified' | 'verified'
+  sourceUrl?: string
+  meaningLanguage?: UiLanguage
   examEvidence?: ExamEvidence[]
 }
 export interface Settings {
