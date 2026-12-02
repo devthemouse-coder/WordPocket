@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadLanguage, openEnglishSource, words } from './data'
+import { loadLanguage, openEnglishSource, wiktionaryEnglishSource, words } from './data'
 import { answer, createPlan, markFromNotebook, newState, planKey, streak } from './study'
 import koreanCollection from '../public/data/wikidata-v2-ko.json'
 
@@ -61,6 +61,19 @@ describe('daily study', () => {
   it('includes the open expansion in matching study plans', () => {
     const state = newState()
     const pool = words.filter(word => word.source === openEnglishSource)
+    state.settings.dailyGoal = 5
+    state.settings.difficulty = 'beginner'
+    state.settings.purpose = 'conversation'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(5)
+    state.settings.difficulty = 'intermediate'
+    state.settings.purpose = 'exam'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(5)
+    state.settings.difficulty = 'beginner'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(0)
+  })
+  it('includes the Wiktionary expansion only in matching study plans', () => {
+    const state = newState()
+    const pool = words.filter(word => word.source === wiktionaryEnglishSource)
     state.settings.dailyGoal = 5
     state.settings.difficulty = 'beginner'
     state.settings.purpose = 'conversation'

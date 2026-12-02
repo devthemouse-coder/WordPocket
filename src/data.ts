@@ -6,6 +6,7 @@ import type { Difficulty, Language, StudyPurpose, Word } from './types'
 
 export const curatedEnglishSource = 'CC-KEDICT / LexiCore-5000'
 export const openEnglishSource = 'Open English-Korean Dictionary / CC-KEDICT / LexiCore-5000'
+export const wiktionaryEnglishSource = 'Wiktionary / Open Dictionary / Open English-Korean Dictionary / LexiCore-5000'
 const original: Word[] = data.words.map(([language, term, reading, pronunciation, meaning, partOfSpeech, example, exampleTranslation, difficulty, topic], index) => ({
   id: `seed-${index + 1}`, language: language as Language, term, reading, pronunciation, meaning, partOfSpeech,
   example, exampleTranslation, difficulty: difficulty as Difficulty, topic,
@@ -15,11 +16,12 @@ const original: Word[] = data.words.map(([language, term, reading, pronunciation
 const additions: Word[] = expanded.words.map(([language, term, reading, pronunciation, meaning, partOfSpeech, example, exampleTranslation, difficulty, topic, purpose], index) => {
   const curated = index >= expanded.curatedEnglishRange[0] && index < expanded.curatedEnglishRange[1]
   const openEnglish = index >= expanded.openEnglishRange[0] && index < expanded.openEnglishRange[1]
-  const sourced = curated || openEnglish
+  const wiktionaryEnglish = index >= expanded.wiktionaryEnglishRange[0] && index < expanded.wiktionaryEnglishRange[1]
+  const sourced = curated || openEnglish || wiktionaryEnglish
   return {
     id: `expanded-${index + 1}`, language: language as Language, term, reading, pronunciation, meaning, partOfSpeech,
     example, exampleTranslation, difficulty: difficulty as Difficulty, topic, purposes: [purpose as StudyPurpose],
-    source: openEnglish ? openEnglishSource : curated ? curatedEnglishSource : expanded.source,
+    source: wiktionaryEnglish ? wiktionaryEnglishSource : openEnglish ? openEnglishSource : curated ? curatedEnglishSource : expanded.source,
     reviewStatus: sourced ? 'unreviewed' : expanded.reviewStatus,
     sourceVerification: sourced ? 'verified' : 'unverified',
     version: expanded.version

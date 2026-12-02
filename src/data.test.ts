@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadLanguage, openEnglishSource, words } from './data'
+import { loadLanguage, openEnglishSource, wiktionaryEnglishSource, words } from './data'
 import type { Language } from './types'
 import english from '../public/data/wikidata-v2-en.json'
 import japanese from '../public/data/wikidata-v2-ja.json'
@@ -86,5 +86,17 @@ describe('word collection', () => {
     expect(additions.every(word => word.meaning && word.reviewStatus === 'unreviewed' && !word.examEvidence)).toBe(true)
     expect(words.find(word => word.id === 'expanded-324')?.term).toBe('frequency')
     expect(words.find(word => word.id === 'expanded-325')?.term).toBe('addition')
+  })
+  it('preserves the prior boundary and labels the Wiktionary expansion', () => {
+    const additions = words.filter(word => word.source === wiktionaryEnglishSource)
+    expect(additions).toHaveLength(518)
+    expect(additions.filter(word => word.difficulty === 'beginner' && word.purposes?.includes('conversation'))).toHaveLength(125)
+    expect(additions.filter(word => word.difficulty === 'intermediate' && word.purposes?.includes('exam'))).toHaveLength(393)
+    expect(additions.every(word => word.meaning && word.reviewStatus === 'unreviewed' && !word.examEvidence)).toBe(true)
+    expect(words.find(word => word.id === 'expanded-1001')?.source).toBe(openEnglishSource)
+    expect(words.find(word => word.id === 'expanded-1002')?.term).toBe('abandoned')
+    for (const term of ['dinosaur', 'hero', 'setting', 'skate']) {
+      expect(additions.some(word => word.term === term)).toBe(false)
+    }
   })
 })

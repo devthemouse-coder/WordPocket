@@ -14,6 +14,8 @@
 
 새 항목의 기초·회화 176개와 중급·입시 대비 501개는 학습 편의용 분류입니다. 실제 시험 출제 기록이나 공식 난이도를 나타내지 않으며 기존 단어 ID는 바꾸지 않았습니다.
 
+`expanded-1002`~`expanded-1519`의 영어 항목 518개는 위 LexiCore-5000과 Open English-Korean Dictionary 및 [영어 Wiktionary 기여자](https://en.wiktionary.org/) 자료를 [kaikki.org](https://kaikki.org/dictionary/)를 거쳐 변환한 [Open Dictionary](https://github.com/tinyrack-net/open-dictionary)의 [영한 자료](https://dictionary.tinyrack.net/data/4f431808a33e/d/en-ko/00.json)와 대조해 선별한 수정 자료로, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)으로 제공합니다. Wiktionary의 항목별 저자 이력은 앱의 단어별 원본 링크에서 확인할 수 있습니다. 후보의 뜻과 품사를 대조하고 부적절한 항목을 제외했으며, 일부 뜻과 분류를 바꾸고 원본 목록과 다른 순서로 배열했습니다. 두 사전에는 공통 출처가 있을 수 있어 독립 검증은 아닙니다. 예문은 포함하지 않고 모두 `unreviewed`로 표시합니다. 기초·회화 125개, 중급·입시 대비 393개는 학습 편의용 분류이며 공식 난이도나 시험 출제 근거가 아닙니다.
+
 `public/data/wikidata-v2-{en,ja,ko}.json`은 2026-12-01에 확인한 [Wikidata Lexemes](https://www.wikidata.org/wiki/Wikidata:Lexicographical_data)의 구조화 어휘에서 선별한 자료입니다. 영어·일본어 어휘의 뜻은 한국어, 한국어 어휘의 뜻은 영어입니다. 각각의 어휘와 연결된 어휘가 같은 Wikidata 개념(P5137)에 연결된 사실을 이용하여 단어 쌍을 구성한 것이며, 공식 번역 목록이나 검수된 사전이 아닙니다. 뜻이 문맥에 따라 맞지 않을 수 있습니다. 출처 확인과 어휘 검수는 별개이며 항목은 모두 `unreviewed`입니다. 난이도·주제·목적은 미분류이며 예문을 생성하지 않습니다.
 
 각 행에는 원본 어휘의 `sourceLexeme`, 상대 어휘의 `targetLexeme`, 공통 `concept`, 품사 `category`가 기록되어 있습니다. ID `wd-L…`은 원본 Lexeme ID를 바탕으로 하며 기존 `seed-*`와 `expanded-*`는 변경하지 않습니다. 한국어 위키낱말사전이나 국립국어원 사전의 문장형 뜻풀이·예문은 포함하지 않았습니다. Wikidata [구조화 데이터는 CC0 1.0](https://www.wikidata.org/wiki/Wikidata:Licensing)으로 상업적 재사용이 가능합니다. 자료는 원본 단어 링크와 함께 제공하며 오류와 출처 문제를 수정할 수 있도록 어휘별 원본 ID를 보존합니다.
