@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadLanguage, words } from './data'
+import { loadLanguage, openEnglishSource, words } from './data'
 import { answer, createPlan, markFromNotebook, newState, planKey, streak } from './study'
 import koreanCollection from '../public/data/wikidata-v2-ko.json'
 
@@ -57,6 +57,19 @@ describe('daily study', () => {
     expect(exam.assigned).toHaveLength(5)
     expect(exam.assigned.every(id => pool.find(word => word.id === id)?.purposes?.includes('exam'))).toBe(true)
     expect(exam.assigned.some(id => basic.assigned.includes(id))).toBe(false)
+  })
+  it('includes the open expansion in matching study plans', () => {
+    const state = newState()
+    const pool = words.filter(word => word.source === openEnglishSource)
+    state.settings.dailyGoal = 5
+    state.settings.difficulty = 'beginner'
+    state.settings.purpose = 'conversation'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(5)
+    state.settings.difficulty = 'intermediate'
+    state.settings.purpose = 'exam'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(5)
+    state.settings.difficulty = 'beginner'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(0)
   })
   it('assigns Korean words without mixing them into existing English plans', async () => {
     vi.stubGlobal('document', { baseURI: 'https://example.test/' })

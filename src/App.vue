@@ -9,7 +9,7 @@ import { loadCachedAccount, readModePreference, writeModePreference, type ModePr
 import { autoSignInEnabled, type GoogleAuthService } from './googleAuth'
 import { DriveError } from './googleDrive'
 import { backupFilename, exportBackup, parseBackup } from './backup'
-import { curatedEnglishSource, loadLanguage, words as seedWords } from './data'
+import { curatedEnglishSource, openEnglishSource, loadLanguage, words as seedWords } from './data'
 import { translate, type TranslationKey } from './i18n'
 import { adoptFirebaseRemote, applyFirebaseRemote, archiveFirebaseMigration, FirebaseMigrationSourceChanged, hasMeaningfulFirebaseState, hasRestorePoint, loadAccount, loadFirebaseLocal, loadFirebaseMigration, loadLocalAccountProfile, loadState, mergeFirebaseSnapshotStates, prepareFirebaseMigration, recordFirebaseState, restoreState, saveAccount, saveLocalAccountProfile, saveState, startFirebaseLocal, undoRestore, type AccountData, type FirebaseLocalData, type LocalAccountProfile } from './storage'
 import { eventState, exportArchive, findHeads, parseArchive, unionEvents } from './syncEvents'
@@ -998,7 +998,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
           <div class="card details"><div class="section-heading"><span class="eyebrow">{{ languageLabel(selected.language) }}</span><button class="star" :aria-label="t('favorite')" :aria-pressed="!!state.records[selected.id]?.favorite" @click="toggleFavorite(selected)">{{ state.records[selected.id]?.favorite ? '★' : '☆' }}</button></div>
             <h1 :lang="selected.language">{{ selected.term }}</h1><p>{{ selected.reading }} <span class="muted">{{ selected.pronunciation }}</span></p><button class="sound" @click="speak(selected)">◖)) {{ t('listen') }}</button>
             <p v-if="selected.pronunciationIPA">{{ t('pronunciationIpa') }}: {{ selected.pronunciationIPA }}</p>
-            <h2>{{ selected.meaning }}</h2><p class="muted"><template v-if="selected.meaningLanguage === 'en'">{{ t('englishMeaning') }} · </template>{{ selected.partOfSpeech }} · {{ t(selected.difficulty) }} · {{ t(selected.topic as TranslationKey) }}</p>
+            <h2>{{ selected.meaning }}</h2><p class="muted"><template v-if="selected.meaningLanguage === 'en'">{{ t('englishMeaning') }} · </template><template v-if="selected.partOfSpeech">{{ selected.partOfSpeech }} · </template>{{ t(selected.difficulty) }} · {{ t(selected.topic as TranslationKey) }}</p>
             <div v-if="selected.senses?.length" class="related"><strong>{{ t('meaningDetails') }}</strong>
               <div v-for="(sense, index) in selected.senses" :key="index" class="sense"><p><strong>{{ index + 1 }}. {{ sense.meaning }}</strong> · {{ sense.partOfSpeech }}</p>
                 <p v-if="sense.explanation">{{ sense.explanation }}</p>
@@ -1017,9 +1017,10 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             <p>{{ state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('attempts') }} {{ state.records[selected.id]?.attempts || 0 }}</p>
             <p>{{ t('status') }}: {{ state.records[selected.id]?.mastery === 'known' ? t('known') : state.records[selected.id]?.mastery === 'again' ? t('needsReview') : state.records[selected.id]?.attempts ? t('learned') : t('notStudied') }} · {{ t('nextReview') }}: {{ state.records[selected.id]?.nextReview || t('notScheduled') }}</p>
             <p class="hint">
-              {{ wikidataSourceUrl(selected) ? t('wikidataNote') : selected.source === curatedEnglishSource ? t('curatedEnglishNote') : t('disclaimer') }} <br>
+              {{ wikidataSourceUrl(selected) ? t('wikidataNote') : (selected.source === curatedEnglishSource || selected.source === openEnglishSource) ? t('curatedEnglishNote') : t('disclaimer') }} <br>
               <a v-if="wikidataSourceUrl(selected)" :href="wikidataSourceUrl(selected)" target="_blank" rel="noopener noreferrer">{{ selected.source }}</a>
-              <template v-else-if="selected.source === curatedEnglishSource">
+              <template v-else-if="selected.source === curatedEnglishSource || selected.source === openEnglishSource">
+                <template v-if="selected.source === openEnglishSource"><a href="https://github.com/jhseo1211/open-english-korean-dict/tree/92cbfe63deee1ccead2c42677027d8b4a305b2c7" target="_blank" rel="noopener noreferrer">Open English-Korean Dictionary (LexiSnap)</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a> · <a href="https://github.com/jhseo1211/open-english-korean-dict/blob/92cbfe63deee1ccead2c42677027d8b4a305b2c7/CREDITS.md" target="_blank" rel="noopener noreferrer">CREDITS</a> · </template>
                 <a href="https://github.com/mhagiwara/cc-kedict/tree/625a7556e7579d415727358d5b6e873aa5a50338" target="_blank" rel="noopener noreferrer">CC-KEDICT (Masato Hagiwara, Wiktionary contributors)</a> ·
                 <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 3.0</a> ·
                 <a href="https://github.com/X-Trivle/LexiCore/tree/47460d26346380cc2bfcd399699cad6c391d8412" target="_blank" rel="noopener noreferrer">LexiCore-5000 (LexiCore maintainers)</a> ·

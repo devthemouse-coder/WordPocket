@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadLanguage, words } from './data'
+import { loadLanguage, openEnglishSource, words } from './data'
 import type { Language } from './types'
 import english from '../public/data/wikidata-v2-en.json'
 import japanese from '../public/data/wikidata-v2-ja.json'
@@ -77,5 +77,14 @@ describe('word collection', () => {
     expect(additions.filter(word => word.difficulty === 'intermediate' && word.purposes?.includes('exam')).length).toBeGreaterThanOrEqual(100)
     expect(additions.every(word => word.language === 'en' && word.sourceVerification === 'verified' &&
       word.reviewStatus === 'unreviewed' && !word.examEvidence)).toBe(true)
+  })
+  it('adds the open-source expansion without duplicates or invented exam evidence', () => {
+    const additions = words.filter(word => word.source === openEnglishSource)
+    expect(additions).toHaveLength(677)
+    expect(additions.filter(word => word.difficulty === 'beginner' && word.purposes?.includes('conversation'))).toHaveLength(176)
+    expect(additions.filter(word => word.difficulty === 'intermediate' && word.purposes?.includes('exam'))).toHaveLength(501)
+    expect(additions.every(word => word.meaning && word.reviewStatus === 'unreviewed' && !word.examEvidence)).toBe(true)
+    expect(words.find(word => word.id === 'expanded-324')?.term).toBe('frequency')
+    expect(words.find(word => word.id === 'expanded-325')?.term).toBe('addition')
   })
 })
