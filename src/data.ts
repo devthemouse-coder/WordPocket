@@ -7,6 +7,7 @@ import type { Difficulty, Language, StudyPurpose, Word } from './types'
 export const curatedEnglishSource = 'CC-KEDICT / LexiCore-5000'
 export const openEnglishSource = 'Open English-Korean Dictionary / CC-KEDICT / LexiCore-5000'
 export const wiktionaryEnglishSource = 'Wiktionary / Open Dictionary / Open English-Korean Dictionary / LexiCore-5000'
+export const additionalEnglishSource = 'Wiktionary / Open Dictionary / LexiCore-5000 / Open English-Korean Dictionary (additional)'
 const original: Word[] = data.words.map(([language, term, reading, pronunciation, meaning, partOfSpeech, example, exampleTranslation, difficulty, topic], index) => ({
   id: `seed-${index + 1}`, language: language as Language, term, reading, pronunciation, meaning, partOfSpeech,
   example, exampleTranslation, difficulty: difficulty as Difficulty, topic,
@@ -17,11 +18,12 @@ const additions: Word[] = expanded.words.map(([language, term, reading, pronunci
   const curated = index >= expanded.curatedEnglishRange[0] && index < expanded.curatedEnglishRange[1]
   const openEnglish = index >= expanded.openEnglishRange[0] && index < expanded.openEnglishRange[1]
   const wiktionaryEnglish = index >= expanded.wiktionaryEnglishRange[0] && index < expanded.wiktionaryEnglishRange[1]
-  const sourced = curated || openEnglish || wiktionaryEnglish
+  const additionalEnglish = index >= expanded.additionalEnglishRange[0] && index < expanded.additionalEnglishRange[1]
+  const sourced = curated || openEnglish || wiktionaryEnglish || additionalEnglish
   return {
     id: `expanded-${index + 1}`, language: language as Language, term, reading, pronunciation, meaning, partOfSpeech,
-    example, exampleTranslation, difficulty: difficulty as Difficulty, topic, purposes: [purpose as StudyPurpose],
-    source: wiktionaryEnglish ? wiktionaryEnglishSource : openEnglish ? openEnglishSource : curated ? curatedEnglishSource : expanded.source,
+    example, exampleTranslation, difficulty: difficulty as Difficulty, topic, purposes: purpose ? [purpose as StudyPurpose] : [],
+    source: additionalEnglish ? additionalEnglishSource : wiktionaryEnglish ? wiktionaryEnglishSource : openEnglish ? openEnglishSource : curated ? curatedEnglishSource : expanded.source,
     reviewStatus: sourced ? 'unreviewed' : expanded.reviewStatus,
     sourceVerification: sourced ? 'verified' : 'unverified',
     version: expanded.version

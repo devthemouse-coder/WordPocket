@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadLanguage, openEnglishSource, wiktionaryEnglishSource, words } from './data'
+import { additionalEnglishSource, loadLanguage, openEnglishSource, wiktionaryEnglishSource, words } from './data'
 import type { Language } from './types'
 import english from '../public/data/wikidata-v2-en.json'
 import japanese from '../public/data/wikidata-v2-ja.json'
@@ -98,5 +98,17 @@ describe('word collection', () => {
     for (const term of ['dinosaur', 'hero', 'setting', 'skate']) {
       expect(additions.some(word => word.term === term)).toBe(false)
     }
+  })
+  it('appends independently selected vocabulary without changing prior IDs', () => {
+    const additions = words.filter(word => word.source === additionalEnglishSource)
+    expect(additions).toHaveLength(290)
+    expect(words.find(word => word.id === 'expanded-1519')?.term).toBe('zone')
+    expect(words.find(word => word.id === 'expanded-1520')?.term).toBe('absorption')
+    expect(additions.filter(word => word.difficulty === 'beginner' && word.purposes?.includes('conversation'))).toHaveLength(122)
+    expect(additions.filter(word => word.difficulty === 'unspecified' && !word.purposes?.length)).toHaveLength(168)
+    expect(additions.every(word => word.meaning && word.reviewStatus === 'unreviewed' &&
+      word.sourceVerification === 'verified' && !word.example && !word.examEvidence)).toBe(true)
+    expect(additions.find(word => word.term === 'bank')).toMatchObject({ meaning: '은행', partOfSpeech: '명사' })
+    expect(additions.find(word => word.term === 'midwife')).toMatchObject({ meaning: '조산사' })
   })
 })

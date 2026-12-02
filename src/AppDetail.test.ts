@@ -8,7 +8,7 @@ import App from './App.vue'
 
 vi.mock('./firebaseConfig', () => ({ firebaseConfig: () => undefined, googleSubject: () => '', firebaseErrorCode: () => undefined }))
 vi.mock('./data', () => ({
-  curatedEnglishSource: 'curated', openEnglishSource: 'open', wiktionaryEnglishSource: 'wiktionary',
+  additionalEnglishSource: 'additional', curatedEnglishSource: 'curated', openEnglishSource: 'open', wiktionaryEnglishSource: 'wiktionary',
   words: [{ id: 'seed-1', language: 'en', term: 'apple', reading: '', pronunciation: '', pronunciationIPA: '/ˈæpəl/', meaning: '사과', partOfSpeech: 'noun', example: '', exampleTranslation: '', difficulty: 'beginner', topic: 'food', source: 'test', reviewStatus: 'unreviewed', version: 1 }],
   loadLanguage: async () => []
 }))

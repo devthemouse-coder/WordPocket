@@ -1,6 +1,6 @@
 const BASE = new URL(self.registration.scope)
 const PREFIX = `wordpocket-${encodeURIComponent(BASE.pathname)}-`
-const CACHE = `${PREFIX}v10`
+const CACHE = `${PREFIX}v11`
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE)

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadLanguage, openEnglishSource, wiktionaryEnglishSource, words } from './data'
+import { additionalEnglishSource, loadLanguage, openEnglishSource, wiktionaryEnglishSource, words } from './data'
 import { answer, createPlan, markFromNotebook, newState, planKey, streak } from './study'
 import koreanCollection from '../public/data/wikidata-v2-ko.json'
 
@@ -82,6 +82,15 @@ describe('daily study', () => {
     state.settings.purpose = 'exam'
     expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(5)
     state.settings.difficulty = 'beginner'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(0)
+  })
+  it('allows unclassified additions in all-purpose plans without inventing a purpose', () => {
+    const state = newState()
+    const pool = words.filter(word => word.source === additionalEnglishSource && word.difficulty === 'unspecified')
+    state.settings.dailyGoal = 5
+    state.settings.difficulty = 'unspecified'
+    expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(5)
+    state.settings.purpose = 'exam'
     expect(createPlan(state, pool, '2026-01-05').assigned).toHaveLength(0)
   })
   it('assigns Korean words without mixing them into existing English plans', async () => {
