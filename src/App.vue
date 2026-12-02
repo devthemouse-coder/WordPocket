@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import AdSlot from './AdSlot.vue'
 import GoogleAccount from './GoogleAccount.vue'
 import { firebaseConfig, firebaseErrorCode, googleSubject } from './firebaseConfig'
@@ -23,6 +23,10 @@ const state = ref<State>(newState())
 const draft = ref<Settings>({ ...state.value.settings })
 const page = ref<Page>('home')
 const selected = ref<Word>()
+const detailOpen = ref(false)
+const detailDialog = ref<HTMLDialogElement>()
+let detailTrigger: HTMLElement | null = null
+let previousBodyOverflow = ''
 const revealed = ref(false)
 const filter = ref<WordFilter>('all')
 const purpose = ref<Purpose>('all')
@@ -76,6 +80,7 @@ const firebaseApplying = ref(false)
 const firebaseModeChanged = ref(false)
 const firebaseMessage = ref<TranslationKey>()
 const firebaseErrorDetail = ref<string>()
+const onlineStatus = ref(navigator.onLine)
 const firebaseConfigured = !!firebaseConfig(import.meta.env)
 const legacyDriveExpanded = ref(false)
 const legacyDriveVisited = ref(false)
@@ -99,6 +104,21 @@ let reconcilingProfile = false
 let syncTimer: number | undefined
 const date = ref(localDate())
 const t = (key: TranslationKey) => translate(state.value.settings.uiLanguage, key)
+const syncIndicator = computed(() => {
+  if (firebaseMode.value) {
+    if (firebaseMessage.value === 'firebaseError' || firebaseMessage.value === 'firebaseSyncConflict' || firebaseModeChanged.value) return { state: 'error', label: t(firebaseMessage.value === 'firebaseSyncConflict' ? 'firebaseSyncConflict' : 'firebaseError') }
+    if (!onlineStatus.value) return { state: 'error', label: t('firebaseSyncPending') }
+    if (firebaseMessage.value === 'firebaseSyncDone') return { state: 'ok', label: t('firebaseSyncDone') }
+    return { state: 'neutral', label: t('firebaseSyncPending') }
+  }
+  if (accountMode.value) {
+    if (syncMessage.value === 'syncFailed' || syncMessage.value === 'syncConflict' || syncMessage.value === 'googleExpired' || syncMessage.value === 'googleVerificationRequired') return { state: 'error', label: t(syncMessage.value) }
+    if (!onlineStatus.value) return { state: 'error', label: t('syncPending') }
+    if (syncMessage.value === 'syncDone') return { state: 'ok', label: t('syncDone') }
+    return { state: 'neutral', label: t('syncPending') }
+  }
+  return { state: 'neutral', label: t('localModeActive') }
+})
 const languageLabel = (language: Language) => language === 'en' ? 'ENGLISH' : language === 'ja' ? '日本語' : '한국어'
 const wikidataSourceUrl = (word: Word) => /^https:\/\/www\.wikidata\.org\/wiki\/Lexeme:L\d+$/.test(word.sourceUrl ?? '') ? word.sourceUrl : undefined
 const translationSourceUrl = (word: Word) => /^https:\/\/www\.wikidata\.org\/wiki\/Lexeme:L\d+$/.test(word.translationSourceUrl ?? '') ? word.translationSourceUrl : undefined
@@ -603,10 +623,11 @@ async function applyRoute() {
     notebookTopic.value = route.topic ?? 'all'
   }
   if (route.page === 'detail') {
-    selected.value = allWords.value.find(word => word.id === route.id)
-    if (!selected.value) { history.replaceState(history.state, '', routeHash({ page: 'words' })); page.value = 'words'; return }
-    noteDraft.value = { meanings: '', synonyms: '', context: '', paraphrase: '', ...state.value.records[selected.value.id]?.notes }
-    notesSaved.value = false
+    const word = allWords.value.find(word => word.id === route.id)
+    if (!word) { history.replaceState(history.state, '', routeHash({ page: 'words' })); page.value = 'words'; return }
+    page.value = 'words'
+    openDetail(word)
+    return
   }
   if (route.page === 'study' && !plan.value && !storageError.value) {
     const nextPlan = createPlan(state.value, allWords.value, date.value)
@@ -619,6 +640,10 @@ function navigate(route: Route) {
   const hash = routeHash(route)
   if (location.hash === hash) return
   history.pushState({ wordpocketPrevious: true }, '', hash)
+  void applyRoute()
+}
+function routeChanged() {
+  if (detailOpen.value && parseRoute(location.hash).page !== 'detail') closeDetail()
   void applyRoute()
 }
 function go(target: Exclude<Page, 'detail'>) {
@@ -709,7 +734,26 @@ async function respond(remembered: boolean) {
   const activeKey = key.value
   if (await commit(next => answer(next, next.plans[activeKey], remembered))) revealed.value = false
 }
-function openDetail(word: Word) { navigate({ page: 'detail', id: word.id }) }
+function openDetail(word: Word) {
+  if (detailOpen.value) return
+  detailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  selected.value = word
+  noteDraft.value = { meanings: '', synonyms: '', context: '', paraphrase: '', ...state.value.records[word.id]?.notes }
+  notesSaved.value = false
+  speechError.value = false
+  detailOpen.value = true
+  previousBodyOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  void nextTick(() => { if (detailOpen.value && detailDialog.value && !detailDialog.value.open) detailDialog.value.showModal() })
+}
+function closeDetail() {
+  if (!detailOpen.value) return
+  detailOpen.value = false
+  if (detailDialog.value?.open) detailDialog.value.close()
+  document.body.style.overflow = previousBodyOverflow
+  if (parseRoute(location.hash).page === 'detail') history.replaceState(history.state, '', routeHash({ page: 'words' }))
+  void nextTick(() => detailTrigger?.focus({ preventScroll: true }))
+}
 async function toggleFavorite(word: Word) {
   await commit(next => {
     const record = next.records[word.id] ?? { attempts: 0, remembered: 0, lastStudied: '', favorite: false }
@@ -835,16 +879,17 @@ onMounted(async () => {
     }
     if (!location.hash) history.replaceState({ wordpocketPrevious: false }, '', '#/home')
     await applyRoute()
-    window.addEventListener('popstate', applyRoute)
+    window.addEventListener('popstate', routeChanged)
   } finally { initializing.value = false }
 })
-function online() { if (accountMode.value && !firebaseConfigured) scheduleSync(); if (firebaseMode.value) scheduleFirebaseSync() }
+function online() { onlineStatus.value = true; if (accountMode.value && !firebaseConfigured) scheduleSync(); if (firebaseMode.value) scheduleFirebaseSync() }
+function offline() { onlineStatus.value = false }
 const syncInterval = window.setInterval(() => {
   if (accountMode.value && !firebaseConfigured && navigator.onLine) void synchronize(false)
   if (firebaseMode.value && navigator.onLine) void runFirebaseSync(false)
 }, 60000)
-onMounted(() => { window.addEventListener('online', online); window.addEventListener('storage', profileStorageChanged) })
-onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.removeEventListener('online', online); window.removeEventListener('storage', profileStorageChanged); clearTimeout(syncTimer); clearTimeout(firebaseTimer); clearInterval(syncInterval); profileChannel?.close() })
+onMounted(() => { window.addEventListener('online', online); window.addEventListener('offline', offline); window.addEventListener('storage', profileStorageChanged) })
+onUnmounted(() => { if (detailOpen.value) document.body.style.overflow = previousBodyOverflow; window.removeEventListener('popstate', routeChanged); window.removeEventListener('online', online); window.removeEventListener('offline', offline); window.removeEventListener('storage', profileStorageChanged); clearTimeout(syncTimer); clearTimeout(firebaseTimer); clearInterval(syncInterval); profileChannel?.close() })
 </script>
 
 <template>
@@ -852,7 +897,8 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
     <div v-if="initializing" class="message" role="status">{{ t('loading') }}</div>
     <header v-if="!initializing" class="topbar">
       <div class="top-inner">
-        <button class="brand" @click="go('home')" aria-label="WordPocket home"><span class="brand-icon">W</span><span>WordPocket<small>{{ firebaseMode ? t('firebaseModeActive') : accountMode ? t('accountModeActive') : t('localModeActive') }}</small></span></button>
+        <button class="brand" @click="go('home')" :aria-label="`WordPocket · ${syncIndicator.label}`" :title="syncIndicator.label"><span class="brand-icon" :data-sync="syncIndicator.state">W</span><span>WordPocket</span></button>
+        <span class="visually-hidden" role="status">{{ syncIndicator.label }}</span>
         <nav :aria-label="t('home')">
           <button :class="{ active: page === 'home' }" @click="go('home')">{{ t('home') }}</button>
           <button :class="{ active: page === 'words' || page === 'detail' }" @click="go('words')">{{ t('words') }}</button>
@@ -868,7 +914,6 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
       <p v-if="profileError" class="alert" role="alert">{{ t('profileStorageError') }}</p>
       <p v-if="accountRestoreFailed" class="alert" role="alert">{{ t('accountCacheUnavailable') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <p v-if="accountMode && !googleService" class="alert" role="status">{{ t('accountProgressPending') }} <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
-      <p v-if="firebaseMessage && firebaseMode" class="alert" role="status">{{ t(firebaseMessage) }}<template v-if="firebaseErrorDetail"> ({{ firebaseErrorDetail }})</template> <button class="text-button" @click="go('account')">{{ t('accountNav') }}</button></p>
       <div v-show="page === 'account' && !loading && !vocabularyLoading && !storageError && !vocabularyError" class="narrow account-page">
         <span class="eyebrow">YOUR DATA</span><h1>{{ t('accountTitle') }}</h1><p class="muted">{{ t('accountIntro') }}</p>
         <FirebaseAccount v-if="firebaseConfigured" :language="state.settings.uiLanguage" :sync-available="true" :active="firebaseMode" :default-source="accountMode ? 'google-account' : 'local'" :locked="busy || syncBusy || firebaseBusy || connectingDrive" @session="firebaseSessionChanged" @consent-changed="firebaseConsentChanged" @sync-requested="runFirebaseSync(true, $event)" />
@@ -959,7 +1004,8 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
           <label class="word-search">{{ t('searchWords') }}<input v-model="search" type="search" :placeholder="t('searchHint')"></label>
           <div class="filters"><button :class="{ selected: filter === 'all' }" @click="setFilter('all')">{{ t('allWords') }}</button><button :class="{ selected: filter === 'unstudied' }" @click="setFilter('unstudied')">{{ t('unstudiedOnly') }}</button><button :class="{ selected: filter === 'favorite' }" @click="setFilter('favorite')">{{ t('favorites') }}</button><button :class="{ selected: filter === 'studied' }" @click="setFilter('studied')">{{ t('studied') }}</button></div>
           <p class="hint" role="status">{{ t('notebookCount') }} {{ listedWords.length }}</p>
-          <div class="word-list card"><p v-if="!listedWords.length" class="muted">{{ t('empty') }}</p><button v-for="word in listedWords.slice(0, wordLimit)" :key="word.id" class="word-row" @click="openDetail(word)"><span><strong :lang="word.language">{{ word.term }}</strong><small><template v-if="word.reading || word.pronunciation">{{ word.reading || word.pronunciation }} · </template>{{ word.meaning }}</small></span><span>{{ state.records[word.id]?.favorite ? '★' : '' }} ›</span></button></div>
+          <div class="word-list card"><p v-if="!listedWords.length" class="muted">{{ t('empty') }}</p><div v-for="word in listedWords.slice(0, wordLimit)" :key="word.id" class="word-row"><button class="word-row-main" @click="openDetail(word)"><strong :lang="word.language">{{ word.term }}</strong><small><template v-if="word.reading || word.pronunciation">{{ word.reading || word.pronunciation }} · </template>{{ word.meaning }}</small></button><span v-if="word.pronunciationIPA" class="word-ipa">{{ word.pronunciationIPA }}</span><button class="row-sound" :aria-label="`${word.term}: ${t('listen')}`" @click="speak(word)">◖))</button><span aria-hidden="true">{{ state.records[word.id]?.favorite ? '★' : '' }}</span></div></div>
+          <p v-if="speechError" class="alert" role="alert">{{ t('speechError') }}</p>
           <button v-if="listedWords.length > wordLimit" class="secondary more-words" @click="wordLimit += 80">{{ t('showMore') }}</button>
         </section>
         <section v-else-if="page === 'notebook'" class="notebook">
@@ -987,16 +1033,21 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
                   <span v-if="displayMode !== 'meaning'"><strong :lang="word.language">{{ word.term }}</strong><small v-if="word.reading">{{ word.reading }}</small></span>
                   <span v-if="displayMode !== 'word'">{{ word.meaning }}</span>
                 </button>
+                <span v-if="word.pronunciationIPA && displayMode !== 'meaning'" class="word-ipa">{{ word.pronunciationIPA }}</span><button class="row-sound" :aria-label="`${word.term}: ${t('listen')}`" @click="speak(word)">◖))</button>
                 <div class="quick-marks"><button :aria-label="`${word.term}: ${t('markKnown')}`" :aria-pressed="state.records[word.id]?.mastery === 'known'" :disabled="busy" @click="markNotebook(word, true)">✓</button><button :aria-label="`${word.term}: ${t('markAgain')}`" :aria-pressed="state.records[word.id]?.mastery === 'again'" :disabled="busy" @click="markNotebook(word, false)">↻</button></div>
               </div>
               <button v-if="notebookWords.length > notebookLimit" class="secondary more-words" @click="notebookLimit += 80">{{ t('showMore') }}</button>
             </div>
           </div>
+          <p v-if="speechError" class="alert" role="alert">{{ t('speechError') }}</p>
         </section>
-        <section v-else-if="page === 'detail' && selected" class="narrow">
-          <button class="back" @click="goBack('words')">← {{ t('back') }}</button>
+      </template>
+    </main>
+    <dialog v-if="detailOpen && selected" ref="detailDialog" class="detail-dialog" aria-modal="true" aria-labelledby="detail-title" @close="closeDetail" @cancel.prevent="closeDetail">
+        <section>
+          <button class="detail-close" autofocus @click="closeDetail">{{ t('close') }} ×</button>
           <div class="card details"><div class="section-heading"><span class="eyebrow">{{ languageLabel(selected.language) }}</span><button class="star" :aria-label="t('favorite')" :aria-pressed="!!state.records[selected.id]?.favorite" @click="toggleFavorite(selected)">{{ state.records[selected.id]?.favorite ? '★' : '☆' }}</button></div>
-            <h1 :lang="selected.language">{{ selected.term }}</h1><p>{{ selected.reading }} <span class="muted">{{ selected.pronunciation }}</span></p><button class="sound" @click="speak(selected)">◖)) {{ t('listen') }}</button>
+            <h1 id="detail-title" :lang="selected.language">{{ selected.term }}</h1><p>{{ selected.reading }} <span class="muted">{{ selected.pronunciation }}</span></p><button class="sound" @click="speak(selected)">◖)) {{ t('listen') }}</button>
             <p v-if="selected.pronunciationIPA">{{ t('pronunciationIpa') }}: {{ selected.pronunciationIPA }}</p>
             <h2>{{ selected.meaning }}</h2><p class="muted"><template v-if="selected.meaningLanguage === 'en'">{{ t('englishMeaning') }} · </template><template v-if="selected.partOfSpeech">{{ selected.partOfSpeech }} · </template>{{ t(selected.difficulty) }} · {{ t(selected.topic as TranslationKey) }}</p>
             <div v-if="selected.senses?.length" class="related"><strong>{{ t('meaningDetails') }}</strong>
@@ -1040,8 +1091,7 @@ onUnmounted(() => { window.removeEventListener('popstate', applyRoute); window.r
             </form>
           </div><p v-if="speechError" class="alert" role="alert">{{ t('speechError') }}</p>
         </section>
-      </template>
-    </main>
+    </dialog>
     <AdSlot />
     <footer>{{ t(firebaseConfigured ? 'privacyFirebase' : 'privacy') }}</footer>
   </div>
